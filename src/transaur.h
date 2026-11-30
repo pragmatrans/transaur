@@ -3,6 +3,15 @@
 
 #include <stddef.h>
 
+#include "hrir_table.h"
+
+/* Режим HRIR-шару (другий етап). */
+enum {
+    TRANSAUR_HRIR_OFF = 0,  /* без згортки (типово) */
+    TRANSAUR_HRIR_ONE = 1,  /* один напрямок: transaur_set_hrir(st, "90:0") */
+    TRANSAUR_HRIR_AUTO = 2  /* «широко»: сума напрямків -30° і +30° */
+};
+
 /* Стан ефекту. Буфери затримки виділяє transaur_init, звільняє transaur_free. */
 typedef struct {
     int sample_rate;
@@ -15,11 +24,24 @@ typedef struct {
     float lp_l;     /* стан one-pole для лівого */
     float lp_r;
     float a;        /* коефіцієнт one-pole */
+
+    /* HRIR-шар */
+    int hrir_mode;  /* TRANSAUR_HRIR_* */
+    int hrir_az;    /* індекс азимута в таблиці, 0..HRIR_NAZ-1 */
+    int hrir_el;    /* індекс висоти, 0..HRIR_NEL-1 */
+    float *hbuf;    /* історія входу для згортки, 2*HRIR_TAPS */
+    int hpos;
 } transaur_t;
 
 int  transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc);
 void transaur_reset(transaur_t *st);
 void transaur_free(transaur_t *st);
+
+/* Конфіг HRIR: "off", "auto" або "<азимут>:<висота>", напр. "90:0", "180:30".
+ * Азимут за годинниковою стрілкою від «спереду» (90 = праворуч), 0..359;
+ * висота 0..90 (таблиця має 0° і 30°, решта притягується до найближчої).
+ * Повертає 0 успіх, -1 — невідомий рядок. */
+int  transaur_set_hrir(transaur_t *st, const char *spec);
 
 /* in/out: interleaved stereo float32, frames кадрів. Може бути in == out. */
 void transaur_process(transaur_t *st, const float *in, float *out, int frames);

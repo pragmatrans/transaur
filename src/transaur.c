@@ -1,14 +1,21 @@
-/* Транзауральне крос-канальне гасіння.
+/* Транзауральне крос-канальне гасіння + опційна бінауральна згортка (HRIR).
  *
- * Рекурсивна крос-канальна мережа: у буфер затримки пишемо ВИХІД.
+ * Порядок: спершу HRIR-рендеринг (якщо ввімкнено), потім рекурсивна
+ * крос-канальна мережа. Інакше гасіння працювало б зі «старим» сигналом.
  *
- * y_L[n] = x_L[n] - g * lowpass(y_R[n - d])
- * y_R[n] = x_R[n] - g * lowpass(y_L[n - d])
+ * Мережа: у буфер затримки пишемо ВИХІД.
+ *   y_L[n] = x_L[n] - g * lowpass(y_R[n - d])
+ *   y_R[n] = x_R[n] - g * lowpass(y_L[n - d])
  *
  * lowpass — one-pole зі зрізом fc. One-pole має власну групову затримку
  * p/(1-p) семплів (p = 1 - a), тому відлік для гасіння береться на цю
  * величину раніший: інакше компенсація приходить у вухо пізніше за
  * просочування і замість гасіння дає лише кілька дБ.
+ *
+ * HRIR-шар: кожен вхідний канал згортається з IR «свого» вуха для вибраного
+ * напрямку (пряма згортка, 128 тапів, без FFT). Крос-канальні члени не
+ * додаються — це робота мережі нижче. Таблиця — статичний масив із
+ * hrir_table.c (джерело й ліцензія — у шапці того файлу).
  */
 #include "transaur.h"
 
@@ -42,25 +49,33 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->pos = 0;
     st->lp_l = 0.0f;
     st->lp_r = 0.0f;
+    st->hrir_mode = TRANSAUR_HRIR_OFF;
+    st->hrir_az = 0;
+    st->hrir_el = 0;
+    st->hpos = 0;
     /* one-pole: a = 1 - exp(-2*pi*fc/sr) */
     st->a = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)fc / (double)sample_rate);
 
     st->buf_l = (float *)calloc((size_t)delay, sizeof(float));
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
-    if (!st->buf_l || !st->buf_r) {
+    st->hbuf = (float *)calloc(2 * (size_t)HRIR_TAPS, sizeof(float));
+    if (!st->buf_l || !st->buf_r || !st->hbuf) {
         free(st->buf_l);
         free(st->buf_r);
-        st->buf_l = st->buf_r = NULL;
+        free(st->hbuf);
+        st->buf_l = st->buf_r = st->hbuf = NULL;
         return -1;
     }
     return 0;
 }
 
 void transaur_reset(transaur_t *st) {
-    if (!st || !st->buf_l || !st->buf_r) return;
+    if (!st || !st->buf_l || !st->buf_r || !st->hbuf) return;
     memset(st->buf_l, 0, (size_t)st->delay * sizeof(float));
     memset(st->buf_r, 0, (size_t)st->delay * sizeof(float));
+    memset(st->hbuf, 0, 2 * (size_t)HRIR_TAPS * sizeof(float));
     st->pos = 0;
+    st->hpos = 0;
     st->lp_l = st->lp_r = 0.0f;
 }
 
@@ -68,14 +83,83 @@ void transaur_free(transaur_t *st) {
     if (!st) return;
     free(st->buf_l);
     free(st->buf_r);
-    st->buf_l = st->buf_r = NULL;
+    free(st->hbuf);
+    st->buf_l = st->buf_r = st->hbuf = NULL;
+}
+
+int transaur_set_hrir(transaur_t *st, const char *spec) {
+    if (!st || !spec) return -1;
+    if (strcmp(spec, "off") == 0) {
+        st->hrir_mode = TRANSAUR_HRIR_OFF;
+        return 0;
+    }
+    if (strcmp(spec, "auto") == 0) {
+        st->hrir_mode = TRANSAUR_HRIR_AUTO;
+        st->hrir_az = 0;
+        st->hrir_el = 0;
+        return 0;
+    }
+
+    char *end = NULL;
+    long az = strtol(spec, &end, 10);
+    if (!end || *end != ':') return -1;
+    long el = strtol(end + 1, &end, 10);
+    if (!end || *end != '\0') return -1;
+    if (az < -359 || az > 359) return -1;
+    if (el < -90 || el > 90) return -1;
+
+    az = ((az % 360) + 360) % 360;
+    st->hrir_az = (int)(((az + 15) / 30) % HRIR_NAZ);
+    st->hrir_el = (el >= 15) ? 1 : 0;
+    st->hrir_mode = TRANSAUR_HRIR_ONE;
+    return 0;
+}
+
+/* Бінауральна згортка одного кадру. xl/xr — вхід, ol/or — вихід (не лімітовані). */
+static void hrir_frame(transaur_t *st, float xl, float xr, float *ol, float *orr) {
+    float *hist = st->hbuf;
+    const int p = st->hpos;
+    hist[2 * p] = xl;
+    hist[2 * p + 1] = xr;
+
+    int dir[2];
+    float gain[2];
+    int nd = 1;
+    if (st->hrir_mode == TRANSAUR_HRIR_AUTO) {
+        dir[0] = (st->hrir_az + HRIR_NAZ - 1) % HRIR_NAZ;  /* -30° */
+        dir[1] = (st->hrir_az + 1) % HRIR_NAZ;             /* +30° */
+        gain[0] = gain[1] = 0.5f;
+        nd = 2;
+    } else {
+        dir[0] = st->hrir_az;
+        gain[0] = 1.0f;
+    }
+
+    float al = 0.0f, ar = 0.0f;
+    for (int d = 0; d < nd; d++) {
+        const float *hl = hrir_table[dir[d]][st->hrir_el][0];
+        const float *hr = hrir_table[dir[d]][st->hrir_el][1];
+        float sl = 0.0f, sr = 0.0f;
+        int k = p;
+        for (int t = 0; t < HRIR_TAPS; t++) {
+            sl += hl[t] * hist[2 * k];
+            sr += hr[t] * hist[2 * k + 1];
+            if (--k < 0) k = HRIR_TAPS - 1;
+        }
+        al += gain[d] * sl;
+        ar += gain[d] * sr;
+    }
+
+    if (++st->hpos == HRIR_TAPS) st->hpos = 0;
+    *ol = al;
+    *orr = ar;
 }
 
 void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
-    if (!st || !st->buf_l || !st->buf_r || !in || !out) return;
+    if (!st || !st->buf_l || !st->buf_r || !st->hbuf || !in || !out) return;
 
-    /* g == 0: тотожне перетворення (значення з [-1,1] проходять біт-у-біт) */
-    if (st->g <= 0.0f) {
+    /* Типовий шлях без обробки: g == 0 і HRIR вимкнено — байт-у-байт passthrough. */
+    if (st->g <= 0.0f && st->hrir_mode == TRANSAUR_HRIR_OFF) {
         for (int i = 0; i < frames; i++) {
             out[2 * i] = limit(in[2 * i]);
             out[2 * i + 1] = limit(in[2 * i + 1]);
@@ -87,6 +171,7 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
     const float g = st->g, a = st->a;
     float lp_l = st->lp_l, lp_r = st->lp_r;
     int pos = st->pos;
+    const int hrir_on = (st->hrir_mode != TRANSAUR_HRIR_OFF);
 
     /* групова затримка one-pole: p/(1-p) семплів, p = 1 - a */
     const float p = 1.0f - a;
@@ -97,8 +182,15 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
     while (ri >= d) ri -= d;
 
     for (int i = 0; i < frames; i++) {
-        const float xl = limit(in[2 * i]);
-        const float xr = limit(in[2 * i + 1]);
+        float xl = limit(in[2 * i]);
+        float xr = limit(in[2 * i + 1]);
+
+        if (hrir_on) {
+            float bl, br;
+            hrir_frame(st, xl, xr, &bl, &br);
+            xl = limit(bl);
+            xr = limit(br);
+        }
 
         /* ri вказує на вихід, порахований d-back кадрів тому */
         lp_l += a * (st->buf_r[ri] - lp_l);

@@ -1,4 +1,5 @@
-/* Офлайн-обробник: build/transaur_offline <in.f32> <out.f32> <g> <delay> <fc>
+/* Офлайн-обробник: build/transaur_offline <in.f32> <out.f32> <g> <delay> <fc> [hrir]
+ * hrir: "off" (типово), "auto" або "<азимут>:<висота>", напр. "90:0".
  * Формат: raw interleaved float32 stereo. */
 #include "transaur.h"
 
@@ -7,13 +8,14 @@
 
 int main(int argc, char **argv) {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc\n", argv[0]);
+        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc [hrir=off|auto|az:el]\n", argv[0]);
         return 2;
     }
     const char *inp = argv[1], *outp = argv[2];
     float g = (float)atof(argv[3]);
     int delay = atoi(argv[4]);
     float fc = (float)atof(argv[5]);
+    const char *hrir = (argc > 6) ? argv[6] : "off";
 
     FILE *fi = fopen(inp, "rb");
     if (!fi) { perror("open in"); return 1; }
@@ -25,8 +27,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "init failed\n");
         return 1;
     }
+    if (transaur_set_hrir(&st, hrir) != 0) {
+        fprintf(stderr, "bad hrir spec: %s\n", hrir);
+        transaur_free(&st);
+        return 2;
+    }
 
-    enum { FRAMES = 1024 };
+    enum { FRAMES = 1024 } ;
     float in[FRAMES * 2], out[FRAMES * 2];
     size_t n;
     while ((n = fread(in, sizeof(float) * 2, FRAMES, fi)) > 0) {
