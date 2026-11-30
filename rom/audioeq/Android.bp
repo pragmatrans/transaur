@@ -1,0 +1,13 @@
+// Наш еквалайзер як системний застосунок (system_ext/priv-app).
+// APK кладе apply.sh зі свого CI-артефакту (env EQU_APK); підпис зберігаємо (presigned),
+// щоб оновлення через `adb install -r` і далі ставились поверх.
+android_app_import {
+    name: "audioeq",
+    apk: "audioeq.apk",
+    presigned: true,
+    privileged: true,
+    system_ext_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}

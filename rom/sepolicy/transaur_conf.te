@@ -1,0 +1,12 @@
+# Тип для конфігу transaur: /data/vendor/transaur.conf
+# Читає audioserver (наш ефект), пише наш застосунок у власному домені.
+type transaur_conf_file, file_type, vendor_data_file_type;
+
+# init створює файл із /vendor/etc/transaur.conf
+allow init transaur_conf_file:file { create write open getattr setattr };
+
+# наш застосунок пише конфіг
+allow transaur_app transaur_conf_file:file { create open write getattr read };
+
+# ефект (audioserver) читає конфіг
+allow audioserver transaur_conf_file:file { open read getattr };

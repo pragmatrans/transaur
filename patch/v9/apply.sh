@@ -39,6 +39,8 @@ else
     say "device.mk: треба додати"
     MK_DONE=0
 fi
+if grep -q "libaudioeq\|audioeq" "$AOSP/$DEVICE/device.mk"; then say "device.mk: audioeq є"; APP_DONE=1; else say "device.mk: audioeq немає"; APP_DONE=0; fi
+if [ -f "$AOSP/$DEVICE/sepolicy/vendor/transaur_app.te" ]; then say "sepolicy: transaur_app.te є"; POL_DONE=1; else say "sepolicy: немає"; POL_DONE=0; fi
 if [ "$CHECK" = 1 ]; then
     [ "$FX_DONE" = 1 ] && [ "$MK_DONE" = 1 ] && echo "== усе застосовано" || echo "== НЕ застосовано повністю"
     exit 0
@@ -115,6 +117,80 @@ PYX
     grep -q "# transaur: LunarisDolby вимкнено" "$MK" \
         && say "LunarisDolby: закоментовано (DAP-бекенд не чіпали)" \
         || say "УВАГА: не вдалось закоментувати LunarisDolby — зроби вручну"
+fi
+
+echo "== застосунок у збірку + SELinux-політика"
+if [ -z "${EQU_APK:-}" ] || [ ! -f "${EQU_APK:-}" ]; then
+    say "EQU_APK не заданий — застосунок НЕ додано (ефект працюватиме, але керувати можна лише через adb)"
+else
+    mkdir -p "$AOSP/$DEVICE/audioeq"
+    cp "$HERE/../../rom/audioeq/Android.bp" "$AOSP/$DEVICE/audioeq/Android.bp"
+    cp "$EQU_APK" "$AOSP/$DEVICE/audioeq/audioeq.apk"
+    say "audioeq.apk: $(du -h "$AOSP/$DEVICE/audioeq/audioeq.apk" | cut -f1)"
+fi
+
+mkdir -p "$AOSP/$DEVICE/sepolicy/vendor"
+cp "$HERE/../../rom/sepolicy/transaur_app.te" "$AOSP/$DEVICE/sepolicy/vendor/transaur_app.te"
+SEAPP="$AOSP/$DEVICE/sepolicy/vendor/seapp_contexts"
+if ! grep -q "ua.pp.audioeq" "$SEAPP" 2>/dev/null; then
+    cat "$HERE/../../rom/sepolicy/seapp_contexts.fragment" >> "$SEAPP"
+    say "seapp_contexts: додано домен transaur_app"
+else
+    say "seapp_contexts: вже є"
+fi
+
+# конфіг + init + політика для конфігу
+mkdir -p "$AOSP/$DEVICE/transaur/init" "$AOSP/$DEVICE/transaur/conf" "$AOSP/$DEVICE/sepolicy/vendor"
+cp "$HERE/../../rom/init/transaur.rc"  "$AOSP/$DEVICE/transaur/init/transaur.rc"
+cp "$HERE/../../rom/conf/transaur.conf" "$AOSP/$DEVICE/transaur/conf/transaur.conf"
+cp "$HERE/../../rom/sepolicy/transaur_conf.te" "$AOSP/$DEVICE/sepolicy/vendor/transaur_conf.te"
+FC="$AOSP/$DEVICE/sepolicy/vendor/file_contexts"
+if ! grep -q "transaur_conf_file" "$FC" 2>/dev/null; then
+    cat "$HERE/../../rom/sepolicy/file_contexts.fragment" >> "$FC"
+    say "file_contexts: додано transaur_conf_file"
+else
+    say "file_contexts: вже є"
+fi
+
+MK="$AOSP/$DEVICE/device.mk"
+if ! grep -q "transaur/conf/transaur.conf" "$MK"; then
+    python3 - "$MK" <<'PYX'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+anchor = "    libtransaur\n"
+add = """
+# transaur: конфіг ефекту (init створює /data/vendor/transaur.conf) + init-скрипт
+PRODUCT_COPY_FILES += \\
+    $(LOCAL_PATH)/transaur/conf/transaur.conf:$(TARGET_COPY_OUT_VENDOR)/etc/transaur.conf \\
+    $(LOCAL_PATH)/transaur/init/transaur.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/transaur.rc
+"""
+if anchor in s and "transaur/conf/transaur.conf" not in s:
+    s = s.replace(anchor, anchor + add, 1)
+    open(p, "w", encoding="utf-8").write(s)
+PYX
+    grep -q "transaur/conf/transaur.conf" "$MK" && say "PRODUCT_COPY_FILES: конфіг + init додано" || say "УВАГА: не вдалось додати PRODUCT_COPY_FILES"
+else
+    say "PRODUCT_COPY_FILES: вже є"
+fi
+
+if [ -n "${EQU_APK:-}" ] && [ -f "${EQU_APK:-}" ]; then
+    MK="$AOSP/$DEVICE/device.mk"
+    if ! grep -q "    audioeq" "$MK"; then
+        python3 - "$MK" <<'PYX'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = "    libtransaur\n"
+new = "    libtransaur \\\n    audioeq\n"
+if old in s and "    audioeq\n" not in s:
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="utf-8").write(s)
+PYX
+        grep -q "    audioeq" "$MK" && say "PRODUCT_PACKAGES += audioeq" || say "УВАГА: не вдалось додати audioeq"
+    else
+        say "device.mk: audioeq вже є"
+    fi
 fi
 
 echo

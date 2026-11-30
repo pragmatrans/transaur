@@ -1,0 +1,13 @@
+# Вузький домен для нашого еквалайзера: єдина додаткова можливість —
+# запис конфігу системного ефекту transaur у /data/vendor/transaur.conf.
+# Нічого іншого понад стандартні права застосунку не дає.
+
+type transaur_app, domain;
+app_domain(transaur_app)
+
+# /data/vendor/transaur.conf
+allow transaur_app vendor_data_file:dir { search add_name };
+allow transaur_app vendor_data_file:file { create open read write getattr };
+
+# прибирання власного файлу (якщо колись знадобиться перестворення)
+allow transaur_app vendor_data_file:file { unlink };

@@ -1,0 +1,6 @@
+# Конфіг системного ефекту transaur: створюємо при старті з дефолтами.
+# Файл світово-записуваний (0666), але записати в нього може лише наш застосунок —
+# це обмежує SELinux-політика (домен transaur_app), а не права файлу.
+on post-fs-data
+    copy /vendor/etc/transaur.conf /data/vendor/transaur.conf media audio 0666
+    restorecon /data/vendor/transaur.conf
