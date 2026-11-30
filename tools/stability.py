@@ -22,7 +22,7 @@ BIN = "build/transaur_offline"
 G_VALUES = [0.4, 0.6, 0.9]
 DELAYS = [4, 12, 32]
 FCS = [300.0, 1200.0, 3000.0]
-HRIR_SPECS = ["0:0", "90:0", "180:0", "270:30", "auto"]
+HRIR_SPECS = ["0:0", "90:0", "180:0", "270:30", "auto", "ms", "ms:180"]
 
 
 def write(path, s):

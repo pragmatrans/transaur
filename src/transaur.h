@@ -9,7 +9,8 @@
 enum {
     TRANSAUR_HRIR_OFF = 0,  /* без згортки (типово) */
     TRANSAUR_HRIR_ONE = 1,  /* один напрямок: transaur_set_hrir(st, "90:0") */
-    TRANSAUR_HRIR_AUTO = 2  /* «широко»: сума напрямків -30° і +30° */
+    TRANSAUR_HRIR_AUTO = 2, /* «широко»: сума напрямків -30° і +30° */
+    TRANSAUR_HRIR_MS = 3    /* mid/side: M -> 0°, S -> бік ("ms", "ms:180") */
 };
 
 /* Стан ефекту. Буфери затримки виділяє transaur_init, звільняє transaur_free. */
@@ -29,6 +30,10 @@ typedef struct {
     int hrir_mode;  /* TRANSAUR_HRIR_* */
     int hrir_az;    /* індекс азимута в таблиці, 0..HRIR_NAZ-1 */
     int hrir_el;    /* індекс висоти, 0..HRIR_NEL-1 */
+    int hrir_side_az; /* режим MS: індекс азимута S-каналу */
+    float lp_s;     /* режим MS: стан ФВЧ 100 Гц на S */
+    float a_s;
+    float ms_gain;  /* режим MS: нормування фронтального IR */
     float *hbuf;    /* історія входу для згортки, 2*HRIR_TAPS */
     int hpos;
 } transaur_t;
@@ -37,7 +42,9 @@ int  transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc
 void transaur_reset(transaur_t *st);
 void transaur_free(transaur_t *st);
 
-/* Конфіг HRIR: "off", "auto" або "<азимут>:<висота>", напр. "90:0", "180:30".
+/* Конфіг HRIR: "off", "auto", "ms", "ms:<азимут>" або "<азимут>:<висота>",
+ * напр. "90:0", "180:30". "ms" = mid/side (side 90°), "ms:180" — агресивніше,
+ * "ms:0" — вироджений випадок, тотожний "off".
  * Азимут за годинниковою стрілкою від «спереду» (90 = праворуч), 0..359;
  * висота 0..90 (таблиця має 0° і 30°, решта притягується до найближчої).
  * Повертає 0 успіх, -1 — невідомий рядок. */
@@ -47,3 +54,4 @@ int  transaur_set_hrir(transaur_t *st, const char *spec);
 void transaur_process(transaur_t *st, const float *in, float *out, int frames);
 
 #endif
+

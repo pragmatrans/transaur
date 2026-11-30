@@ -8,7 +8,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc [hrir=off|auto|az:el]\n", argv[0]);
+        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc [hrir=off|auto|ms|ms:az|az:el]\n", argv[0]);
         return 2;
     }
     const char *inp = argv[1], *outp = argv[2];

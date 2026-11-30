@@ -16,6 +16,12 @@
  * напрямку (пряма згортка, 128 тапів, без FFT). Крос-канальні члени не
  * додаються — це робота мережі нижче. Таблиця — статичний масив із
  * hrir_table.c (джерело й ліцензія — у шапці того файлу).
+ *
+ * Етап 3 (MS.md): режим hrir=ms ділить мікс на mid (L+R)/2 і side (L-R)/2.
+ * M рендериться фронтальним HRIR (0°), S — боковим (типово 90°, ms:180 —
+ * агресивніше). Side нижче 100 Гц не рендериться (ФВЧ), інакше бубніння.
+ * ms:0 за спекою тотожний off: нульовий side-напрямок нічого не додає,
+ * тож режим вимикається.
  */
 #include "transaur.h"
 
@@ -24,6 +30,7 @@
 #include <string.h>
 
 #define TRANSAUR_PI 3.14159265358979323846
+#define TRANSAUR_MS_HP_HZ 100.0f              /* нижче цього side не рендеримо */
 
 /* Жорсткий лімітер: |y| <= 1.0, NaN/Inf -> 0. */
 static float limit(float v) {
@@ -49,12 +56,16 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->pos = 0;
     st->lp_l = 0.0f;
     st->lp_r = 0.0f;
+    st->lp_s = 0.0f;
     st->hrir_mode = TRANSAUR_HRIR_OFF;
     st->hrir_az = 0;
     st->hrir_el = 0;
+    st->hrir_side_az = 3;  /* 90° */
     st->hpos = 0;
     /* one-pole: a = 1 - exp(-2*pi*fc/sr) */
     st->a = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)fc / (double)sample_rate);
+    st->a_s = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)TRANSAUR_MS_HP_HZ / (double)sample_rate);
+    st->ms_gain = 1.0f;
 
     st->buf_l = (float *)calloc((size_t)delay, sizeof(float));
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
@@ -77,6 +88,7 @@ void transaur_reset(transaur_t *st) {
     st->pos = 0;
     st->hpos = 0;
     st->lp_l = st->lp_r = 0.0f;
+    st->lp_s = 0.0f;
 }
 
 void transaur_free(transaur_t *st) {
@@ -99,6 +111,30 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
         st->hrir_el = 0;
         return 0;
     }
+    if (strncmp(spec, "ms", 2) == 0 && (spec[2] == 0 || spec[2] == ':')) {
+        long az = 90;  /* типовий side-напрямок */
+        if (spec[2] == ':') {
+            char *end = NULL;
+            az = strtol(spec + 3, &end, 10);
+            if (!end || end == spec + 3 || *end != '\0') return -1;
+        }
+        if (az < -359 || az > 359) return -1;
+        az = ((az % 360) + 360) % 360;
+        if (az == 0) {  /* ms:0 — вироджений, тотожний off */
+            st->hrir_mode = TRANSAUR_HRIR_OFF;
+            return 0;
+        }
+        st->hrir_side_az = (int)(((az + 15) / 30) % HRIR_NAZ);
+        /* нормування: енергія середнього фронтального IR -> 1 */
+        float e = 0.0f;
+        for (int t = 0; t < HRIR_TAPS; t++) {
+            const float h = 0.5f * (hrir_table[0][0][0][t] + hrir_table[0][0][1][t]);
+            e += h * h;
+        }
+        st->ms_gain = (e > 1e-9f) ? 1.0f / sqrtf(e) : 1.0f;
+        st->hrir_mode = TRANSAUR_HRIR_MS;
+        return 0;
+    }
 
     char *end = NULL;
     long az = strtol(spec, &end, 10);
@@ -115,8 +151,47 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
     return 0;
 }
 
+/* Mid/side рендеринг одного кадру: M -> фронт (0°), S -> side_az (ФВЧ 100 Гц).
+ * Історія згортки та сама (2 x HRIR_TAPS), але канали 0/1 = M/S, не L/R.
+ * Фронт береться як середнє двох вух (hL+hR)/2: у самої пари D1 на 0° є ILD
+ * -1.1 дБ і кореляція 0.80, тобто без усереднення центр їхав би вбік мовчки.
+ * ms_gain нормує середній фронтальний IR до одиничної енергії в кожному вусі.
+ */
+static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *orr) {
+    float *hist = st->hbuf;
+    const int p = st->hpos;
+    const float m = 0.5f * (xl + xr);
+    const float s = 0.5f * (xl - xr);
+    st->lp_s += st->a_s * (s - st->lp_s);
+    const float shp = s - st->lp_s;  /* side без низу: інакше бубніння */
+
+    hist[2 * p] = m;
+    hist[2 * p + 1] = shp;
+
+    const float *hfl = hrir_table[0][0][0], *hfr = hrir_table[0][0][1];
+    const float *hsl = hrir_table[st->hrir_side_az][0][0];
+    const float *hsr = hrir_table[st->hrir_side_az][0][1];
+    float mm = 0.0f, sl = 0.0f, sr = 0.0f;
+    int k = p;
+    for (int t = 0; t < HRIR_TAPS; t++) {
+        const float hm = hist[2 * k], hs = hist[2 * k + 1];
+        mm += 0.5f * (hfl[t] + hfr[t]) * hm;
+        sl += hsl[t] * hs;
+        sr += hsr[t] * hs;
+        if (--k < 0) k = HRIR_TAPS - 1;
+    }
+
+    if (++st->hpos == HRIR_TAPS) st->hpos = 0;
+    *ol = st->ms_gain * mm + sl;
+    *orr = st->ms_gain * mm + sr;
+}
+
 /* Бінауральна згортка одного кадру. xl/xr — вхід, ol/or — вихід (не лімітовані). */
 static void hrir_frame(transaur_t *st, float xl, float xr, float *ol, float *orr) {
+    if (st->hrir_mode == TRANSAUR_HRIR_MS) {
+        hrir_ms_frame(st, xl, xr, ol, orr);
+        return;
+    }
     float *hist = st->hbuf;
     const int p = st->hpos;
     hist[2 * p] = xl;
