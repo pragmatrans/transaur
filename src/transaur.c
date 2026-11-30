@@ -189,6 +189,12 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
         st->ms_pair = pair;
         st->ms_spread = spread;
         st->ms_refl = rear;
+        st->ms_ap = pair;           /* 1-порядкові allpass різного знака в L/R */
+        st->ms_drym = pair;         /* M не женемо через HRIR: піна-нотч зникає */
+        st->ap_a[0] = 0.45f;
+        st->ap_a[1] = -0.45f;
+        st->ap_x1[0] = st->ap_x1[1] = 0.0f;
+        st->ap_y1[0] = st->ap_y1[1] = 0.0f;
         if (pair) {
             /* Знакова форма: лівий канал S йде через IR лівого боку (−az),
                правий — через IR правого боку (+az) з протилежним знаком.
@@ -220,9 +226,13 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
                    смугою вище 5.5 кГц, щоб «об'єм» не коштував тембру */
                 /* бокові HRIR мають власний піна-провал на 7.5 кГц (це чутно
                    як «ріже частоту») — вирівнюємо на виході, а не в IR */
-                peak_coef(48000.0f, 7560.0f, 15.0f, 3.5f,
+                /* широкий, низькодобротний підйом: вузький пік Q3.5 дзвенить
+                   («свистить»), а рівно підняти 7–8 кГц достатньо */
+                /* M іде сухим (піна-нотч більше не чіпає центр), тому EQ не
+                   потрібен: будь-який підйом 6–8 кГц тепер чути як «цикає» */
+                peak_coef(48000.0f, 7500.0f, 0.0f, 1.0f,
                           &st->eq_b0, &st->eq_b1, &st->eq_b2, &st->eq_a1, &st->eq_a2);
-                shelf_coef(48000.0f, 9500.0f, -3.0f,
+                shelf_coef(48000.0f, 10000.0f, 0.0f,
                            &st->eq2_b0, &st->eq2_b1, &st->eq2_b2, &st->eq2_a1, &st->eq2_a2);
                 st->ms_hf = 1;
             }
@@ -299,6 +309,19 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
         if (--k < 0) k = HRIR_TAPS - 1;
     }
 
+    if (st->ms_ap) {
+        /* allpass-декорреляція: L і R отримують різний фазовий зсув S →
+           ширина не падає, як від дзеркальних IR, і перекосу рівнів нема */
+        const float e0[2] = { sl, sr };
+        for (int ch = 0; ch < 2; ch++) {
+            const float a = st->ap_a[ch];
+            const float y = a * e0[ch] + st->ap_x1[ch] - a * st->ap_y1[ch];
+            st->ap_x1[ch] = e0[ch];
+            st->ap_y1[ch] = y;
+            if (ch == 0) { sl = y; } else { sr = y; }
+        }
+    }
+
     if (st->ms_pair && st->ms_refl) {
         /* ранні відбиття: 13/19/27 мс, протифазно в L/R, трохи приглушені —
            дають «огорожу» навколо голови, не забираючи ширину */
@@ -318,8 +341,9 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
     }
 
     if (++st->hpos == HRIR_TAPS) st->hpos = 0;
-    *ol = st->ms_gain * mm + sl;
-    *orr = st->ms_gain * mm + sr;
+    const float mv = st->ms_drym ? m : st->ms_gain * mm;
+    *ol = mv + sl;
+    *orr = mv + sr;
 }
 
 /* Бінауральна згортка одного кадру. xl/xr — вхід, ol/or — вихід (не лімітовані). */
