@@ -1,0 +1,20 @@
+--- a/vendor/etc/audio/sku_pineapple/audio_effects.xml
++++ b/vendor/etc/audio/sku_pineapple/audio_effects.xml
+@@ -82,6 +82,8 @@
+         <library name="spatializer" path="libswspatializer.so"/>
+         <!--DOLBY GAME-->
+         <library name="gamedap" path="libswgamedap.so"/>
++        <!--TRANSAUR (власний ефект просторовості)-->
++        <library name="transaur" path="libtransaur.so"/>
+         <!--DOLBY END-->
+     </libraries>
+ 
+@@ -164,6 +166,8 @@
+         <effect name="spatializer" library="spatializer" uuid="ccd4cf09-a79d-46c2-9aae-06a1698d6c8f"/>
+         <!--DOLBY GAME-->
+         <effect name="gamedap" library="gamedap" uuid="3783c334-d3a0-4d13-874f-0032e5fb80e2" />
++        <!--TRANSAUR-->
++        <effect name="transaur" library="transaur" uuid="7a1f0c2f-9b21-4c33-9a55-1e2b3c4d5e6f" />
+         <!--DOLBY END-->
+     </effects>
+     <postprocess>

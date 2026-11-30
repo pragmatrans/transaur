@@ -1,0 +1,14 @@
+--- a/device.mk
++++ b/device.mk
+@@ -38,6 +38,11 @@
+ PRODUCT_PACKAGES += \
+     LunarisDolby
+ 
++# Transaural crossfeed: наш власний системний ефект просторовості (external/transaur).
++# Реєстрація в audio_effects.xml blob-репо; керування — /data/vendor/transaur.conf
++PRODUCT_PACKAGES += \
++    libtransaur
++
+ # Device settings (hardware/lenovo/packages/LenovoParts)
+ PRODUCT_PACKAGES += \
+     LenovoParts
