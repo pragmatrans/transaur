@@ -23,11 +23,46 @@
  * ms:0 за спекою тотожний off: нульовий side-напрямок нічого не додає,
  * тож режим вимикається.
  */
+#define MS_DL 1536  /* 32 мс при 48 кГц — лінія затримки для ранніх відбиттів */
+
 #include "transaur.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Коефіцієнти high-shelf (RBJ), нормовані на a0. */
+static void shelf_coef(float sr, float fc, float gain_db,
+                       float *b0, float *b1, float *b2, float *a1, float *a2) {
+    const float A = powf(10.0f, gain_db / 40.0f);
+    const float w0 = 6.283185307179586f * fc / sr;
+    const float cw = cosf(w0), sw = sinf(w0);
+    const float alpha = sw * 0.5f * sqrtf(2.0f);
+    const float sa = sqrtf(A);
+    const float a0 = (A + 1) - (A - 1) * cw + 2 * sa * alpha;
+    *b0 = A * ((A + 1) + (A - 1) * cw + 2 * sa * alpha) / a0;
+    *b1 = -2 * A * ((A - 1) + (A + 1) * cw) / a0;
+    *b2 = A * ((A + 1) + (A - 1) * cw - 2 * sa * alpha) / a0;
+    *a1 = 2 * ((A - 1) - (A + 1) * cw) / a0;
+    *a2 = ((A + 1) - (A - 1) * cw - 2 * sa * alpha) / a0;
+}
+
+/* Коефіцієнти peak-фільтра (RBJ), нормовані на a0. */
+static void peak_coef(float sr, float fc, float gain_db, float q,
+                      float *b0, float *b1, float *b2, float *a1, float *a2) {
+    const float A = powf(10.0f, gain_db / 40.0f);
+    const float w0 = 6.283185307179586f * fc / sr;
+    const float cw = cosf(w0), sw = sinf(w0);
+    const float alpha = sw / (2.0f * q);
+    const float a0 = 1 + alpha / A;
+    *b0 = (1 + alpha * A) / a0;
+    *b1 = (-2 * cw) / a0;
+    *b2 = (1 - alpha * A) / a0;
+    *a1 = (-2 * cw) / a0;
+    *a2 = (1 - alpha / A) / a0;
+}
+
+
 
 #define TRANSAUR_PI 3.14159265358979323846
 #define TRANSAUR_MS_HP_HZ 100.0f              /* нижче цього side не рендеримо */
@@ -35,9 +70,8 @@
 /* Вирівнювання АЧХ IR до 1 на всіх чистотах (фаза й ITD зберігаються).
    S-канал дифузний, його не можна фарбувати HRTF: у таблиці АЧХ гуляє
    -6..+5 дБ по смугах (на 90 градусах дальнє вухо взагалі -13 дБ), тому
-   рівень режиму залежав від матеріалу: ms -1.0, ms:180 +1.55 дБ на
-   тоновому тесті, а на музиці до +3.2 дБ. Плоска АЧХ = рівень 1:1 з off
-   на будь-якому матеріалі, ширину дають фаза й міжвухові затримки.
+   рівень режиму залежав від матеріалу. Плоска АЧХ = рівень 1:1 з off на
+   будь-якому матеріалі, ширину дають фаза й міжвухові затримки.
    DC-бін прибираємо: IR не має нести сталу складову. */
 static void ir_flatten(float *h) {
     double re[HRIR_TAPS], im[HRIR_TAPS], t[HRIR_TAPS];
@@ -100,15 +134,23 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->a = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)fc / (double)sample_rate);
     st->a_s = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)TRANSAUR_MS_HP_HZ / (double)sample_rate);
     st->ms_gain = 1.0f;
+    st->ms_pair = 0;
+    st->ms_spread = 0;
+    st->ms_refl = 0;
+    st->ms_dlpos = 0;
+    st->ms_lp = 0.0f;
+    st->ms_hf = 0;
 
     st->buf_l = (float *)calloc((size_t)delay, sizeof(float));
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
     st->hbuf = (float *)calloc(2 * (size_t)HRIR_TAPS, sizeof(float));
-    if (!st->buf_l || !st->buf_r || !st->hbuf) {
+    st->ms_dl = (float *)calloc((size_t)MS_DL, sizeof(float));
+    if (!st->buf_l || !st->buf_r || !st->hbuf || !st->ms_dl) {
         free(st->buf_l);
         free(st->buf_r);
         free(st->hbuf);
-        st->buf_l = st->buf_r = st->hbuf = NULL;
+        free(st->ms_dl);
+        st->buf_l = st->buf_r = st->hbuf = st->ms_dl = NULL;
         return -1;
     }
     return 0;
@@ -130,7 +172,8 @@ void transaur_free(transaur_t *st) {
     free(st->buf_l);
     free(st->buf_r);
     free(st->hbuf);
-    st->buf_l = st->buf_r = st->hbuf = NULL;
+    free(st->ms_dl);
+    st->buf_l = st->buf_r = st->hbuf = st->ms_dl = NULL;
 }
 
 int transaur_set_hrir(transaur_t *st, const char *spec) {
@@ -147,18 +190,92 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
     }
     if (strncmp(spec, "ms", 2) == 0 && (spec[2] == 0 || spec[2] == ':')) {
         long az = 90;  /* типовий side-напрямок */
-        if (spec[2] == ':') {
-            char *end = NULL;
-            az = strtol(spec + 3, &end, 10);
-            if (!end || end == spec + 3 || *end != '\0') return -1;
+        int pair = 0, rear = 0, spread = 0;
+        const char *p = spec + 2;
+        if (*p == ':') {
+            p++;
+            if (strncmp(p, "max", 3) == 0) { pair = 1; spread = 2; rear = 1; p += 3; }
+            else if (strncmp(p, "spreadr", 7) == 0) { pair = 1; spread = 1; rear = 1; p += 7; }
+            else if (strncmp(p, "spread", 6) == 0) { pair = 1; spread = 1; p += 6; }
+            else if (strncmp(p, "pairr", 5) == 0) { pair = 1; rear = 1; p += 5; }
+            else if (strncmp(p, "pair", 4) == 0) { pair = 1; p += 4; }
+            if (*p == ':') p++;
+            if (*p) {
+                char *end = NULL;
+                az = strtol(p, &end, 10);
+                if (!end || end == p || *end != '\0') return -1;
+            }
         }
         if (az < -359 || az > 359) return -1;
         az = ((az % 360) + 360) % 360;
-        if (az == 0) {  /* ms:0 — вироджений, тотожний off */
+        if (az == 0 && !pair) {  /* ms:0 — вироджений, тотожний off */
             st->hrir_mode = TRANSAUR_HRIR_OFF;
             return 0;
         }
         st->hrir_side_az = (int)(((az + 15) / 30) % HRIR_NAZ);
+        st->ms_pair = pair;
+        st->ms_spread = spread;
+        st->ms_refl = rear;
+        st->ms_ap = pair;           /* 1-порядкові allpass різного знака в L/R */
+        st->ms_drym = pair;         /* M не женемо через HRIR: піна-нотч зникає */
+        st->ap_a[0] = 0.45f;
+        st->ap_a[1] = -0.45f;
+        st->ap_x1[0] = st->ap_x1[1] = 0.0f;
+        st->ap_y1[0] = st->ap_y1[1] = 0.0f;
+        if (pair) {
+            /* Знакова форма: лівий канал S йде через IR лівого боку (−az),
+               правий — через IR правого боку (+az) з протилежним знаком.
+               Дає сильну протифазу (ширина) і нульовий перекіс рівнів.
+               spread додає ще два джерела ззаду-збоку (az+30, az+60). */
+            static const int off3[3] = { 0, 30, 60 };
+            static const float wgt3[3] = { 1.0f, 0.70f, 0.45f };
+            static const int off4[4] = { 0, 30, 60, 90 };
+            static const float wgt4[4] = { 1.0f, 0.80f, 0.65f, 0.45f };
+            const int *off = (spread == 2) ? off4 : off3;
+            const float *wgt = (spread == 2) ? wgt4 : wgt3;
+            const int nk = (spread == 2) ? 4 : (spread ? 3 : 1);
+            const float k = 1.0f;
+            for (int t = 0; t < HRIR_TAPS; t++) {
+                st->ms_hsl[t] = 0.0f;
+                st->ms_hsr[t] = 0.0f;
+            }
+            for (int n = 0; n < nk; n++) {
+                const long aL = (long)az + off[n];
+                const int iL = (int)(((360 - (aL % 360) + 15) / 30) % HRIR_NAZ);
+                const int iR = (int)(((aL + 15) / 30) % HRIR_NAZ);
+                for (int t = 0; t < HRIR_TAPS; t++) {
+                    st->ms_hsl[t] += k * wgt[n] * hrir_table[iL][0][0][t];
+                    st->ms_hsr[t] -= k * wgt[n] * hrir_table[iR][0][1][t];
+                }
+            }
+            if (spread == 2) {
+                /* спреди підрізають верх (далекі азимути глухіші) — повертаємо
+                   смугою вище 5.5 кГц, щоб «об'єм» не коштував тембру */
+                /* бокові HRIR мають власний піна-провал на 7.5 кГц (це чутно
+                   як «ріже частоту») — вирівнюємо на виході, а не в IR */
+                /* широкий, низькодобротний підйом: вузький пік Q3.5 дзвенить
+                   («свистить»), а рівно підняти 7–8 кГц достатньо */
+                /* M іде сухим (піна-нотч більше не чіпає центр), тому EQ не
+                   потрібен: будь-який підйом 6–8 кГц тепер чути як «цикає» */
+                peak_coef(48000.0f, 7500.0f, 0.0f, 1.0f,
+                          &st->eq_b0, &st->eq_b1, &st->eq_b2, &st->eq_a1, &st->eq_a2);
+                shelf_coef(48000.0f, 10000.0f, 0.0f,
+                           &st->eq2_b0, &st->eq2_b1, &st->eq2_b2, &st->eq2_a1, &st->eq2_a2);
+                st->ms_hf = 1;
+            }
+        }
+        if (!pair) {
+            for (int t = 0; t < HRIR_TAPS; t++) {
+                st->ms_hsl[t] = hrir_table[st->hrir_side_az][0][0][t];
+                st->ms_hsr[t] = hrir_table[st->hrir_side_az][0][1][t];
+            }
+        }
+        /* АЧХ S-каналу -> 1 на кожне вухо: і змішаний IR (pair/spread/max), і
+           одиничний. Енергетичне нормування не годилось - воно тримає лише
+           сумарну енергію, а розкид АЧХ (+3.2 дБ на музиці, 3229 семплів у
+           лімітері) саме звідти. Фаза/ITD лишаються, ширина не страждає. */
+        ir_flatten(st->ms_hsl);
+        ir_flatten(st->ms_hsr);
         /* нормування: енергія середнього фронтального IR -> 1 */
         float e = 0.0f;
         for (int t = 0; t < HRIR_TAPS; t++) {
@@ -166,12 +283,6 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
             e += h * h;
         }
         st->ms_gain = (e > 1e-9f) ? 1.0f / sqrtf(e) : 1.0f;
-        for (int t = 0; t < HRIR_TAPS; t++) {
-            st->ms_hsl[t] = hrir_table[st->hrir_side_az][0][0][t];
-            st->ms_hsr[t] = hrir_table[st->hrir_side_az][0][1][t];
-        }
-        ir_flatten(st->ms_hsl);
-        ir_flatten(st->ms_hsr);
         st->hrir_mode = TRANSAUR_HRIR_MS;
         return 0;
     }
@@ -221,9 +332,41 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
         if (--k < 0) k = HRIR_TAPS - 1;
     }
 
+    if (st->ms_ap) {
+        /* allpass-декорреляція: L і R отримують різний фазовий зсув S →
+           ширина не падає, як від дзеркальних IR, і перекосу рівнів нема */
+        const float e0[2] = { sl, sr };
+        for (int ch = 0; ch < 2; ch++) {
+            const float a = st->ap_a[ch];
+            const float y = a * e0[ch] + st->ap_x1[ch] - a * st->ap_y1[ch];
+            st->ap_x1[ch] = e0[ch];
+            st->ap_y1[ch] = y;
+            if (ch == 0) { sl = y; } else { sr = y; }
+        }
+    }
+
+    if (st->ms_pair && st->ms_refl) {
+        /* ранні відбиття: 13/19/27 мс, протифазно в L/R, трохи приглушені —
+           дають «огорожу» навколо голови, не забираючи ширину */
+        static const int dly[3] = { 624, 912, 1296 };
+        static const float gn[3] = { 0.30f, 0.22f, 0.15f };
+        st->ms_dl[st->ms_dlpos] = shp;
+        float e = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            int kk = st->ms_dlpos - dly[i];
+            if (kk < 0) kk += MS_DL;
+            e += gn[i] * st->ms_dl[kk];
+        }
+        st->ms_lp += 0.25f * (e - st->ms_lp);
+        sl += st->ms_lp;
+        sr -= st->ms_lp;
+        if (++st->ms_dlpos == MS_DL) st->ms_dlpos = 0;
+    }
+
     if (++st->hpos == HRIR_TAPS) st->hpos = 0;
-    *ol = st->ms_gain * mm + sl;
-    *orr = st->ms_gain * mm + sr;
+    const float mv = st->ms_drym ? m : st->ms_gain * mm;
+    *ol = mv + sl;
+    *orr = mv + sr;
 }
 
 /* Бінауральна згортка одного кадру. xl/xr — вхід, ol/or — вихід (не лімітовані). */
@@ -311,14 +454,31 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
         lp_l += a * (st->buf_r[ri] - lp_l);
         lp_r += a * (st->buf_l[ri] - lp_r);
 
-        const float yl = limit(xl - g * lp_l);
-        const float yr = limit(xr - g * lp_r);
+        float yl = limit(xl - g * lp_l);
+        float yr = limit(xr - g * lp_r);
 
         st->buf_l[pos] = yl;
         st->buf_r[pos] = yr;
         if (++pos == d) pos = 0;
         if (++ri == d) ri = 0;
 
+        if (st->ms_hf) {
+            const float e0[2] = { yl, yr };
+            for (int ch = 0; ch < 2; ch++) {
+                const float x0 = e0[ch];
+                const float y0 = st->eq_b0 * x0 + st->eq_b1 * st->eq_x1[ch]
+                               + st->eq_b2 * st->eq_x2[ch]
+                               - st->eq_a1 * st->eq_y1[ch] - st->eq_a2 * st->eq_y2[ch];
+                st->eq_x2[ch] = st->eq_x1[ch]; st->eq_x1[ch] = x0;
+                st->eq_y2[ch] = st->eq_y1[ch]; st->eq_y1[ch] = y0;
+                const float z0 = st->eq2_b0 * y0 + st->eq2_b1 * st->eq2_x1[ch]
+                               + st->eq2_b2 * st->eq2_x2[ch]
+                               - st->eq2_a1 * st->eq2_y1[ch] - st->eq2_a2 * st->eq2_y2[ch];
+                st->eq2_x2[ch] = st->eq2_x1[ch]; st->eq2_x1[ch] = y0;
+                st->eq2_y2[ch] = st->eq2_y1[ch]; st->eq2_y1[ch] = z0;
+                if (ch == 0) { yl = z0; } else { yr = z0; }
+            }
+        }
         out[2 * i] = yl;
         out[2 * i + 1] = yr;
     }
