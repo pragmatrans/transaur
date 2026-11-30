@@ -101,9 +101,9 @@ static void refresh_conf(transaur_effect_t *e) {
     }
     fclose(f);
 
-    g = (float)clampf(g * 100.0f, 0.0f, 90.0f) / 100.0f;
+    g = (float)clampf(g * 100.0f, 0.0f, 60.0f) / 100.0f;
     if (g < 0.0f) g = 0.0f;
-    if (g > 0.9f) g = 0.9f;
+    if (g > 0.6f) g = 0.6f;  /* межа SPEC: вище резонанс завеликий навіть із лімітером */
     if (fc < 200.0f) fc = 200.0f;
     if (fc > 3000.0f) fc = 3000.0f;
     if (delay < 4) delay = 4;
