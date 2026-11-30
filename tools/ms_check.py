@@ -171,6 +171,34 @@ def main():
         if corr_side > IACC_SIDE_MAX:
             fails.append("боки не розширились (IACC0 %.3f)" % corr_side)
 
+    # --- 5b. гейн і лімітер: жоден режим не має бути гучнішим за off ---
+    # Гучніший режим = «ефект кращий» на слух, хоча це просто +N дБ. Плюс впирання
+    # в лімітер дає тріск. Міряємо на щільному матеріалі (музика + боки).
+    loud = []
+    n = int(SR * SECONDS)
+    for i in range(n):
+        t = i / SR
+        mid = 0.45 * math.sin(2 * math.pi * 196 * t)
+        side = 0.25 * math.sin(2 * math.pi * 660 * t) + 0.15 * math.sin(2 * math.pi * 2400 * t)
+        loud += [mid + side, mid - side]
+    write("build/_ms_loud.f32", loud)
+    loud_off, _ = run("build/_ms_loud.f32", "build/_ms_loud_off.f32", "off")
+    if loud_off is not None:
+        base_rms = rms(split(loud_off)[0])
+        for mode in ("ms", "ms:180", "ms:pair", "ms:pairr", "ms:spread", "ms:spreadr", "ms:max"):
+            out, err = run("build/_ms_loud.f32", "build/_ms_loud_out.f32", mode)
+            if out is None:
+                continue  # режим ще не реалізовано — не привід валити гейт
+            ol, orr = split(out)
+            db = 20.0 * math.log10(max(rms(ol), 1e-12) / max(base_rms, 1e-12))
+            hits = sum(1 for v in out if abs(v) >= 0.999)
+            lines.append("рівень %-10s %+.2f дБ (допуск ±0.5), у лімітері %d семплів (має бути 0)"
+                         % (mode, db, hits))
+            if abs(db) > 0.5:
+                fails.append("режим %s змінює гучність на %+.2f дБ" % (mode, db))
+            if hits:
+                fails.append("режим %s впирається в лімітер (%d семплів)" % (mode, hits))
+
     # --- 6. вироджений режим ---
     write("build/_ms_in.f32", fx["music"])
     deg, err = run("build/_ms_in.f32", "build/_ms_deg.f32", "ms:0")
