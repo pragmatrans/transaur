@@ -1,0 +1,58 @@
+# v9: патч інтеграції transaur
+
+Готовий до застосування на білд-хості. Усе, що нижче, перевірено локально на макеті дерева
+(справжні `device.mk` і `audio_effects.xml` з репо `lenovo-sm8650`): патч застосовується,
+XML лишається валідним, повторний прогін нічого не дублює.
+
+## Що змінюється
+
+| Файл | Зміна |
+|---|---|
+| `external/transaur/` | новий каталог: ядро DSP + обгортка ефекту + `Android.bp` |
+| `vendor/lenovo/TB520FU/proprietary/vendor/etc/audio/sku_pineapple/audio_effects.xml` | `+<library name="transaur" path="libtransaur.so"/>` і `+<effect name="transaur" uuid="7a1f0c2f-9b21-4c33-9a55-1e2b3c4d5e6f"/>` |
+| `device/lenovo/TB520FU/device.mk` | `PRODUCT_PACKAGES += libtransaur` |
+
+Діфи для ручного застосування: `audio_effects.xml.diff`, `device.mk.diff`.
+
+## Як застосувати
+
+На білд-хості, з кореня дерева:
+
+```bash
+cd device/lenovo/TB520FU/transaur-patch      # або звідки скопійовано patch/v9
+AOSP=/mnt/src/aosp ./apply.sh                # застосувати
+AOSP=/mnt/src/aosp ./apply.sh --check        # перевірити, що все на місці
+```
+
+`apply.sh` ідемпотентний: якщо вже застосовано — просто скаже це й вийде.
+
+## Перевірка перед повною збіркою
+
+```bash
+m libtransaur
+ls -l $OUT/vendor/lib64/soundfx/libtransaur.so
+readelf -d $OUT/vendor/lib64/soundfx/libtransaur.so | grep NEEDED   # liblog, libcutils, libc, libm
+grep -c transaur $OUT/vendor/etc/audio/sku_pineapple/audio_effects.xml   # має бути 2
+```
+
+## Після прошивки
+
+```bash
+adb shell dumpsys media.audio_flinger | grep -i transaur   # ефект у ланцюжку
+# увімкнути/змінити силу (root):
+adb root && adb shell "echo 'g=0.6 delay=12 fc=1200' > /data/vendor/transaur.conf; \
+  chown media:audio /data/vendor/transaur.conf; chmod 660 /data/vendor/transaur.conf; \
+  restorecon /data/vendor/transaur.conf"
+# A/B без рестарту: g=0 (вимкнено) ↔ g=0.6
+```
+
+Очікування на слух: сцена виходить за межі корпусу, низькі «ширшають», центр не злипається.
+Якщо стало порожньо/дзвінко — зменшити `g` до 0.4, потім 0.3.
+
+## Відкат
+
+```bash
+git checkout -- device/lenovo/TB520FU/device.mk \
+  vendor/lenovo/TB520FU/proprietary/vendor/etc/audio/sku_pineapple/audio_effects.xml
+rm -rf external/transaur
+```
