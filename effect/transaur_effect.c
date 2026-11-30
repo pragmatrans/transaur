@@ -1,0 +1,265 @@
+/* libtransaur — системний ефект (legacy software-effect ABI) для transaural-
+ * крос-канального гасіння на двох стереопарах.
+ *
+ * Ядро DSP живе в ../src/transaur.c (його пише брат-VPS у репо transaur).
+ * Тут — лише обгортка: життєвий цикл, параметри, читання файлу конфігурації.
+ *
+ * Керування без hidden API: застосунок не може писати кастомні параметри
+ * ефекту, тому конфіг читається з файлу:
+ *     /data/vendor/transaur.conf   ->   "g=0.60 delay=12 fc=1200"
+ * Файл перечитується не частіше ніж раз на секунду.
+ */
+#define LOG_TAG "transaur"
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <log/log.h>
+#include <system/audio_effects/audio_effect_library.h>
+#include <system/audio_effects/effect.h>
+#include <system/audio_effects/effect_uuid.h>
+
+#include "transaur.h"
+
+#define TRANSAUR_CONF "/data/vendor/transaur.conf"
+
+/* Наші uuid. type — власний (не AOSP), щоб не конфліктувати зі стандартними. */
+static const effect_uuid_t kType = {0x7a1f0c2e, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
+static const effect_uuid_t kImpl = {0x7a1f0c2f, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
+
+/* Ідентифікатори параметрів (f x p: status + id + дані) */
+enum {
+    PARAM_STRENGTH = 0, /* int16 0..1000 -> g = v/1000 */
+    PARAM_DELAY = 1,    /* int16, семпли 4..32 */
+    PARAM_FC = 2,       /* int16, Гц 200..3000 */
+};
+
+typedef struct {
+    effect_handle_t itf; /* має бути першим полем */
+    transaur_t st;
+    int enabled;
+    uint32_t rate;
+    uint32_t channels;
+    float g;
+    float fc;
+    int delay;
+    time_t last_conf;
+} transaur_effect_t;
+
+static int32_t impl_process(effect_handle_t self, audio_buffer_t *in, audio_buffer_t *out);
+static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize, void *pCmdData,
+                            uint32_t *replySize, void *pReplyData);
+static int32_t impl_get_descriptor(effect_handle_t self, effect_descriptor_t *pDescriptor);
+
+static const struct effect_interface_s kInterface = {
+        .process = impl_process,
+        .command = impl_command,
+        .get_descriptor = impl_get_descriptor,
+        .process_reverse = NULL,
+};
+
+static const effect_descriptor_t kDescriptor = {
+        .type = kType,
+        .uuid = kImpl,
+        .apiVersion = EFFECT_API_VERSION,
+        .flags = EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_LAST | EFFECT_FLAG_VOLUME_CTRL,
+        .cpuLoad = 1,
+        .memoryUsage = 64,
+        .implementation = "Hermes transaur",
+        .name = "Transaural Crosstalk Canceller",
+};
+
+static int clampf(float v, float lo, float hi) {
+    return (int)(v < lo ? lo : (v > hi ? hi : v));
+}
+
+/* Перечитує файл конфігурації не частіше ніж раз на секунду. Битий файл — ігноруємо. */
+static void refresh_conf(transaur_effect_t *e) {
+    time_t now = time(NULL);
+    if (now == e->last_conf) return;
+    e->last_conf = now;
+
+    FILE *f = fopen(TRANSAUR_CONF, "re");
+    if (!f) return;
+    float g = e->g, fc = e->fc;
+    int delay = e->delay;
+    char line[128];
+    if (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p) {
+            if (strncmp(p, "g=", 2) == 0) g = strtof(p + 2, NULL);
+            else if (strncmp(p, "fc=", 3) == 0) fc = strtof(p + 3, NULL);
+            else if (strncmp(p, "delay=", 6) == 0) delay = atoi(p + 6);
+            while (*p && *p != ' ' && *p != '\n') p++;
+            while (*p == ' ') p++;
+        }
+    }
+    fclose(f);
+
+    g = (float)clampf(g * 100.0f, 0.0f, 90.0f) / 100.0f;
+    if (g < 0.0f) g = 0.0f;
+    if (g > 0.9f) g = 0.9f;
+    if (fc < 200.0f) fc = 200.0f;
+    if (fc > 3000.0f) fc = 3000.0f;
+    if (delay < 4) delay = 4;
+    if (delay > 32) delay = 32;
+
+    if (g != e->g || fc != e->fc || delay != e->delay) {
+        transaur_free(&e->st);
+        e->g = g;
+        e->fc = fc;
+        e->delay = delay;
+        transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
+    }
+}
+
+static int32_t impl_process(effect_handle_t self, audio_buffer_t *in, audio_buffer_t *out) {
+    transaur_effect_t *e = (transaur_effect_t *)self;
+    if (!e || !in || !out || !in->f32 || !out->f32) return -EINVAL;
+    if (in->frameCount == 0) return 0;
+
+    refresh_conf(e);
+
+    if (!e->enabled || e->g <= 0.001f) {
+        if (in->f32 != out->f32) memcpy(out->f32, in->f32, in->frameCount * 2 * sizeof(float));
+        return 0;
+    }
+    transaur_process(&e->st, in->f32, out->f32, (int)in->frameCount);
+    return 0;
+}
+
+static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize, void *pCmdData,
+                            uint32_t *replySize, void *pReplyData) {
+    transaur_effect_t *e = (transaur_effect_t *)self;
+    if (!e) return -EINVAL;
+
+    switch (cmdCode) {
+        case EFFECT_CMD_INIT:
+            return 0;
+
+        case EFFECT_CMD_SET_CONFIG: {
+            if (!pCmdData || cmdSize < sizeof(effect_param_t) + sizeof(audio_config_t)) return -EINVAL;
+            const audio_config_t *cfg = (const audio_config_t *)((const effect_param_t *)pCmdData)->data;
+            uint32_t rate = cfg->sample_rate ? cfg->sample_rate : 48000;
+            if (rate != e->rate) {
+                transaur_free(&e->st);
+                e->rate = rate;
+                transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
+            }
+            return 0;
+        }
+
+        case EFFECT_CMD_ENABLE:
+            e->enabled = 1;
+            return 0;
+
+        case EFFECT_CMD_DISABLE:
+            e->enabled = 0;
+            return 0;
+
+        case EFFECT_CMD_RESET:
+            transaur_reset(&e->st);
+            return 0;
+
+        case EFFECT_CMD_SET_PARAM: {
+            if (!pCmdData || cmdSize < sizeof(effect_param_t)) return -EINVAL;
+            const effect_param_t *p = (const effect_param_t *)pCmdData;
+            uint32_t id = fxp_get_id(p->data);
+            const int16_t *val = (const int16_t *)(p->data + FXP_SIZE);
+            switch (id) {
+                case PARAM_STRENGTH: e->g = (float)val[0] / 1000.0f; break;
+                case PARAM_DELAY: e->delay = val[0] < 4 ? 4 : (val[0] > 32 ? 32 : val[0]); break;
+                case PARAM_FC: e->fc = (float)val[0]; break;
+                default: return -EINVAL;
+            }
+            transaur_free(&e->st);
+            transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
+            return 0;
+        }
+
+        case EFFECT_CMD_GET_PARAM: {
+            if (!pCmdData || !replySize || !pReplyData) return -EINVAL;
+            uint32_t id = fxp_get_id(pCmdData);
+            effect_param_t *p = (effect_param_t *)pReplyData;
+            int16_t value = 0;
+            switch (id) {
+                case PARAM_STRENGTH: value = (int16_t)(e->g * 1000.0f); break;
+                case PARAM_DELAY: value = (int16_t)e->delay; break;
+                case PARAM_FC: value = (int16_t)e->fc; break;
+                default: return -EINVAL;
+            }
+            p->dataSize = sizeof(int16_t);
+            memcpy(p->data + FXP_SIZE, &value, sizeof(value));
+            *replySize = sizeof(effect_param_t) + FXP_SIZE + sizeof(int16_t);
+            return 0;
+        }
+
+        default:
+            /* SET_DEVICE / SET_VOLUME / SET_AUDIO_MODE — приймаємо мовчки */
+            return 0;
+    }
+}
+
+static int32_t impl_get_descriptor(effect_handle_t self, effect_descriptor_t *pDescriptor) {
+    if (!self || !pDescriptor) return -EINVAL;
+    *pDescriptor = kDescriptor;
+    return 0;
+}
+
+/* ---------- бібліотечний ABI ---------- */
+
+static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId,
+                          int32_t deviceId, effect_handle_t *pHandle) {
+    (void)sessionId;
+    (void)ioId;
+    (void)deviceId;
+    if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) return -EINVAL;
+
+    transaur_effect_t *e = (transaur_effect_t *)calloc(1, sizeof(*e));
+    if (!e) return -ENOMEM;
+    e->itf = &kInterface;
+    e->rate = 48000;
+    e->channels = 2;
+    e->g = 0.6f;
+    e->fc = 1200.0f;
+    e->delay = 12;
+    if (transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc) != 0) {
+        free(e);
+        return -ENOMEM;
+    }
+    *pHandle = (effect_handle_t)e;
+    return 0;
+}
+
+static int32_t lib_release(effect_handle_t handle) {
+    transaur_effect_t *e = (transaur_effect_t *)handle;
+    if (!e) return -EINVAL;
+    transaur_free(&e->st);
+    free(e);
+    return 0;
+}
+
+static int32_t lib_get_descriptor(const effect_uuid_t *uuid, effect_descriptor_t *pDescriptor) {
+    if (!uuid || !pDescriptor) return -EINVAL;
+    if (memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0 &&
+        memcmp(uuid, &kType, sizeof(effect_uuid_t)) != 0) {
+        return -EINVAL;
+    }
+    *pDescriptor = kDescriptor;
+    return 0;
+}
+
+__attribute__((visibility("default"))) const audio_effect_library_t AUDIO_EFFECT_LIBRARY_INFO_SYM = {
+        .tag = AUDIO_EFFECT_LIBRARY_TAG,
+        .version = EFFECT_LIBRARY_API_VERSION,
+        .name = "Transaural Crosstalk Canceller",
+        .implementor = "Hermes",
+        .create_effect = lib_create,
+        .release_effect = lib_release,
+        .get_descriptor = lib_get_descriptor,
+};

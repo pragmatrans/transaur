@@ -1,0 +1,25 @@
+// Модуль ефекту для AOSP-дерева. Репо копіюється в дерево як external/transaur
+// (або в device/lenovo/TB520FU/transaur) — тоді шляхи нижче валідні.
+cc_library_shared {
+    name: "libtransaur",
+    vendor: true,
+    relative_install_path: "soundfx",
+    srcs: [
+        "src/transaur.c",
+        "effect/transaur_effect.c",
+    ],
+    cflags: [
+        "-O2",
+        "-fvisibility=hidden",
+        "-Wall",
+        "-Werror",
+    ],
+    shared_libs: [
+        "liblog",
+        "libcutils",
+    ],
+    strip: {
+        none: true,
+    },
+    visibility: [":__subpackages__"],
+}

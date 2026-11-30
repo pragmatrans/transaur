@@ -20,3 +20,10 @@ jobs:
 
       - name: measure
         run: make test
+
+  effect-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: syntax check (stubs ABI)
+        run: make -C effect check
