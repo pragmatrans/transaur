@@ -18,12 +18,20 @@
 
 #define TRANSAUR_PI 3.14159265358979323846
 
+/* Жорсткий лімітер: |y| <= 1.0, NaN/Inf -> 0. */
+static float limit(float v) {
+    if (!isfinite(v)) return 0.0f;
+    if (v > 1.0f) return 1.0f;
+    if (v < -1.0f) return -1.0f;
+    return v;
+}
+
 int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc) {
     if (!st) return -1;
     if (delay < 4) delay = 4;
     if (delay > 32) delay = 32;
     if (g < 0.0f) g = 0.0f;
-    if (g > 1.0f) g = 1.0f;
+    if (g > 0.6f) g = 0.6f;
     if (fc < 200.0f) fc = 200.0f;
     if (fc > 3000.0f) fc = 3000.0f;
 
@@ -66,9 +74,12 @@ void transaur_free(transaur_t *st) {
 void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
     if (!st || !st->buf_l || !st->buf_r || !in || !out) return;
 
-    /* g == 0: байт-у-байт passthrough */
+    /* g == 0: тотожне перетворення (значення з [-1,1] проходять біт-у-біт) */
     if (st->g <= 0.0f) {
-        if (in != out) memcpy(out, in, (size_t)frames * 2 * sizeof(float));
+        for (int i = 0; i < frames; i++) {
+            out[2 * i] = limit(in[2 * i]);
+            out[2 * i + 1] = limit(in[2 * i + 1]);
+        }
         return;
     }
 
@@ -86,15 +97,15 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
     while (ri >= d) ri -= d;
 
     for (int i = 0; i < frames; i++) {
-        const float xl = in[2 * i];
-        const float xr = in[2 * i + 1];
+        const float xl = limit(in[2 * i]);
+        const float xr = limit(in[2 * i + 1]);
 
         /* ri вказує на вихід, порахований d-back кадрів тому */
         lp_l += a * (st->buf_r[ri] - lp_l);
         lp_r += a * (st->buf_l[ri] - lp_r);
 
-        const float yl = xl - g * lp_l;
-        const float yr = xr - g * lp_r;
+        const float yl = limit(xl - g * lp_l);
+        const float yr = limit(xr - g * lp_r);
 
         st->buf_l[pos] = yl;
         st->buf_r[pos] = yr;
