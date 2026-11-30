@@ -21,7 +21,10 @@ test: all fixtures
 stability: all
 	python3 tools/stability.py
 
+ms: all
+	python3 tools/ms_check.py
+
 clean:
 	rm -rf build
 
-.PHONY: all fixtures test stability clean
+.PHONY: all fixtures test stability ms clean
