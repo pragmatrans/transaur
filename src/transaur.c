@@ -31,6 +31,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Коефіцієнти high-shelf (RBJ), нормовані на a0. */
+static void shelf_coef(float sr, float fc, float gain_db,
+                       float *b0, float *b1, float *b2, float *a1, float *a2) {
+    const float A = powf(10.0f, gain_db / 40.0f);
+    const float w0 = 6.283185307179586f * fc / sr;
+    const float cw = cosf(w0), sw = sinf(w0);
+    const float alpha = sw * 0.5f * sqrtf(2.0f);
+    const float sa = sqrtf(A);
+    const float a0 = (A + 1) - (A - 1) * cw + 2 * sa * alpha;
+    *b0 = A * ((A + 1) + (A - 1) * cw + 2 * sa * alpha) / a0;
+    *b1 = -2 * A * ((A - 1) + (A + 1) * cw) / a0;
+    *b2 = A * ((A + 1) + (A - 1) * cw - 2 * sa * alpha) / a0;
+    *a1 = 2 * ((A - 1) - (A + 1) * cw) / a0;
+    *a2 = ((A + 1) - (A - 1) * cw - 2 * sa * alpha) / a0;
+}
+
+/* Коефіцієнти peak-фільтра (RBJ), нормовані на a0. */
+static void peak_coef(float sr, float fc, float gain_db, float q,
+                      float *b0, float *b1, float *b2, float *a1, float *a2) {
+    const float A = powf(10.0f, gain_db / 40.0f);
+    const float w0 = 6.283185307179586f * fc / sr;
+    const float cw = cosf(w0), sw = sinf(w0);
+    const float alpha = sw / (2.0f * q);
+    const float a0 = 1 + alpha / A;
+    *b0 = (1 + alpha * A) / a0;
+    *b1 = (-2 * cw) / a0;
+    *b2 = (1 - alpha * A) / a0;
+    *a1 = (-2 * cw) / a0;
+    *a2 = (1 - alpha / A) / a0;
+}
+
+
+
 #define TRANSAUR_PI 3.14159265358979323846
 #define TRANSAUR_MS_HP_HZ 100.0f              /* нижче цього side не рендеримо */
 
@@ -73,6 +106,7 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->ms_refl = 0;
     st->ms_dlpos = 0;
     st->ms_lp = 0.0f;
+    st->ms_hf = 0;
 
     st->buf_l = (float *)calloc((size_t)delay, sizeof(float));
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
@@ -133,7 +167,8 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
         const char *p = spec + 2;
         if (*p == ':') {
             p++;
-            if (strncmp(p, "spreadr", 7) == 0) { pair = 1; spread = 1; rear = 1; p += 7; }
+            if (strncmp(p, "max", 3) == 0) { pair = 1; spread = 2; rear = 1; p += 3; }
+            else if (strncmp(p, "spreadr", 7) == 0) { pair = 1; spread = 1; rear = 1; p += 7; }
             else if (strncmp(p, "spread", 6) == 0) { pair = 1; spread = 1; p += 6; }
             else if (strncmp(p, "pairr", 5) == 0) { pair = 1; rear = 1; p += 5; }
             else if (strncmp(p, "pair", 4) == 0) { pair = 1; p += 4; }
@@ -159,9 +194,13 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
                правий — через IR правого боку (+az) з протилежним знаком.
                Дає сильну протифазу (ширина) і нульовий перекіс рівнів.
                spread додає ще два джерела ззаду-збоку (az+30, az+60). */
-            static const int off[3] = { 0, 30, 60 };
-            static const float wgt[3] = { 1.0f, 0.70f, 0.45f };
-            const int nk = spread ? 3 : 1;
+            static const int off3[3] = { 0, 30, 60 };
+            static const float wgt3[3] = { 1.0f, 0.70f, 0.45f };
+            static const int off4[4] = { 0, 30, 60, 90 };
+            static const float wgt4[4] = { 1.0f, 0.80f, 0.65f, 0.45f };
+            const int *off = (spread == 2) ? off4 : off3;
+            const float *wgt = (spread == 2) ? wgt4 : wgt3;
+            const int nk = (spread == 2) ? 4 : (spread ? 3 : 1);
             const float k = 1.0f;
             for (int t = 0; t < HRIR_TAPS; t++) {
                 st->ms_hsl[t] = 0.0f;
@@ -175,6 +214,17 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
                     st->ms_hsl[t] += k * wgt[n] * hrir_table[iL][0][0][t];
                     st->ms_hsr[t] -= k * wgt[n] * hrir_table[iR][0][1][t];
                 }
+            }
+            if (spread == 2) {
+                /* спреди підрізають верх (далекі азимути глухіші) — повертаємо
+                   смугою вище 5.5 кГц, щоб «об'єм» не коштував тембру */
+                /* бокові HRIR мають власний піна-провал на 7.5 кГц (це чутно
+                   як «ріже частоту») — вирівнюємо на виході, а не в IR */
+                peak_coef(48000.0f, 7560.0f, 15.0f, 3.5f,
+                          &st->eq_b0, &st->eq_b1, &st->eq_b2, &st->eq_a1, &st->eq_a2);
+                shelf_coef(48000.0f, 9500.0f, -3.0f,
+                           &st->eq2_b0, &st->eq2_b1, &st->eq2_b2, &st->eq2_a1, &st->eq2_a2);
+                st->ms_hf = 1;
             }
             /* нормуємо змішаний IR до енергії одного азимута (щоб A/B був чесний) */
             {
@@ -357,14 +407,31 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
         lp_l += a * (st->buf_r[ri] - lp_l);
         lp_r += a * (st->buf_l[ri] - lp_r);
 
-        const float yl = limit(xl - g * lp_l);
-        const float yr = limit(xr - g * lp_r);
+        float yl = limit(xl - g * lp_l);
+        float yr = limit(xr - g * lp_r);
 
         st->buf_l[pos] = yl;
         st->buf_r[pos] = yr;
         if (++pos == d) pos = 0;
         if (++ri == d) ri = 0;
 
+        if (st->ms_hf) {
+            const float e0[2] = { yl, yr };
+            for (int ch = 0; ch < 2; ch++) {
+                const float x0 = e0[ch];
+                const float y0 = st->eq_b0 * x0 + st->eq_b1 * st->eq_x1[ch]
+                               + st->eq_b2 * st->eq_x2[ch]
+                               - st->eq_a1 * st->eq_y1[ch] - st->eq_a2 * st->eq_y2[ch];
+                st->eq_x2[ch] = st->eq_x1[ch]; st->eq_x1[ch] = x0;
+                st->eq_y2[ch] = st->eq_y1[ch]; st->eq_y1[ch] = y0;
+                const float z0 = st->eq2_b0 * y0 + st->eq2_b1 * st->eq2_x1[ch]
+                               + st->eq2_b2 * st->eq2_x2[ch]
+                               - st->eq2_a1 * st->eq2_y1[ch] - st->eq2_a2 * st->eq2_y2[ch];
+                st->eq2_x2[ch] = st->eq2_x1[ch]; st->eq2_x1[ch] = y0;
+                st->eq2_y2[ch] = st->eq2_y1[ch]; st->eq2_y1[ch] = z0;
+                if (ch == 0) { yl = z0; } else { yr = z0; }
+            }
+        }
         out[2 * i] = yl;
         out[2 * i + 1] = yr;
     }
