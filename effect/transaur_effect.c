@@ -25,6 +25,7 @@
 #include <system/audio_effects/effect_uuid.h>
 
 #include "transaur.h"
+#include "transaur_conf.h"
 
 #define TRANSAUR_CONF "/data/vendor/transaur.conf"
 
@@ -48,6 +49,7 @@ typedef struct {
     float g;
     float fc;
     int delay;
+    char hrir[16];   /* "off" | "auto" | "az:el" */
     time_t last_conf;
 } transaur_effect_t;
 
@@ -86,20 +88,19 @@ static void refresh_conf(transaur_effect_t *e) {
 
     FILE *f = fopen(TRANSAUR_CONF, "re");
     if (!f) return;
-    float g = e->g, fc = e->fc;
-    int delay = e->delay;
+    transaur_conf_t c = {.g = e->g, .fc = e->fc, .delay = e->delay};
+    strncpy(c.hrir, e->hrir, sizeof(c.hrir) - 1);
     char line[128];
     if (fgets(line, sizeof(line), f)) {
-        char *p = line;
-        while (*p) {
-            if (strncmp(p, "g=", 2) == 0) g = strtof(p + 2, NULL);
-            else if (strncmp(p, "fc=", 3) == 0) fc = strtof(p + 3, NULL);
-            else if (strncmp(p, "delay=", 6) == 0) delay = atoi(p + 6);
-            while (*p && *p != ' ' && *p != '\n') p++;
-            while (*p == ' ') p++;
-        }
+        transaur_conf_parse(line, &c);
     }
     fclose(f);
+
+    float g = c.g, fc = c.fc;
+    int delay = c.delay;
+    char hrir[sizeof(c.hrir)];
+    strncpy(hrir, c.hrir, sizeof(hrir));
+    hrir[sizeof(hrir) - 1] = '\0';
 
     g = (float)clampf(g * 100.0f, 0.0f, 60.0f) / 100.0f;
     if (g < 0.0f) g = 0.0f;
@@ -109,12 +110,22 @@ static void refresh_conf(transaur_effect_t *e) {
     if (delay < 4) delay = 4;
     if (delay > 32) delay = 32;
 
-    if (g != e->g || fc != e->fc || delay != e->delay) {
+    int hrir_changed = (strcmp(hrir, e->hrir) != 0);
+    if (g != e->g || fc != e->fc || delay != e->delay || hrir_changed) {
         transaur_free(&e->st);
         e->g = g;
         e->fc = fc;
         e->delay = delay;
+        if (hrir_changed) {
+            strncpy(e->hrir, hrir, sizeof(e->hrir) - 1);
+            e->hrir[sizeof(e->hrir) - 1] = '\0';
+        }
         transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
+        if (transaur_set_hrir(&e->st, e->hrir) != 0) {
+            /* невідомий напрямок — лишаємось без HRIR, але не ламаємось */
+            strcpy(e->hrir, "off");
+            transaur_set_hrir(&e->st, "off");
+        }
     }
 }
 
@@ -228,6 +239,7 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
     e->g = 0.6f;
     e->fc = 1200.0f;
     e->delay = 12;
+    strcpy(e->hrir, "off");
     if (transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc) != 0) {
         free(e);
         return -ENOMEM;
