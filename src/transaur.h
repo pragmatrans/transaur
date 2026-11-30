@@ -31,11 +31,25 @@ typedef struct {
     int hrir_az;    /* індекс азимута в таблиці, 0..HRIR_NAZ-1 */
     int hrir_el;    /* індекс висоти, 0..HRIR_NEL-1 */
     int hrir_side_az; /* режим MS: індекс азимута S-каналу */
+    int ms_pair;      /* режим MS: 1 = симетрична пара ±az замість одного HRIR */
+    float ms_hsl[HRIR_TAPS]; /* режим MS: IR S для лівого каналу, АЧХ = 1 */
+    float ms_hsr[HRIR_TAPS];
+    int ms_spread;    /* режим MS: розкладання S на кілька джерел */
+    int ms_refl;      /* режим MS: ранні відбиття з лінії затримки */
+    float *ms_dl;     /* лінія затримки S (моно) */
+    int ms_dlpos;
+    float ms_lp;      /* ФНЧ для відбиттів */
+    int ms_hf;        /* 1 = вирівнювання провалу ВЧ на виході */
+    float eq_b0, eq_b1, eq_b2, eq_a1, eq_a2;  /* peak-EQ (норм. на a0) */
+    float eq_x1[2], eq_x2[2], eq_y1[2], eq_y2[2];
+    int ms_ap;              /* 1 = декорреляція S різними allpass у L/R */
+    int ms_drym;            /* 1 = центр (M) БЕЗ HRIR: голос не ночується */
+    float ap_a[2], ap_x1[2], ap_y1[2];
+    float eq2_b0, eq2_b1, eq2_b2, eq2_a1, eq2_a2;  /* другий каскад: high-shelf */
+    float eq2_x1[2], eq2_x2[2], eq2_y1[2], eq2_y2[2];
     float lp_s;     /* режим MS: стан ФВЧ 100 Гц на S */
     float a_s;
     float ms_gain;  /* режим MS: нормування фронтального IR */
-    float ms_hsl[HRIR_TAPS]; /* S для лівого вуха: IR з плоскою АЧХ */
-    float ms_hsr[HRIR_TAPS]; /* те саме для правого */
     float *hbuf;    /* історія входу для згортки, 2*HRIR_TAPS */
     int hpos;
 } transaur_t;
