@@ -15,8 +15,12 @@ fixtures: | build
 
 test: all fixtures
 	python3 tools/measure.py
+	python3 tools/stability.py
+
+stability: all
+	python3 tools/stability.py
 
 clean:
 	rm -rf build
 
-.PHONY: all fixtures test clean
+.PHONY: all fixtures test stability clean
