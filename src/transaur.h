@@ -7,7 +7,7 @@
 typedef struct {
     int sample_rate;
     int delay;      /* семплів, 4..32 */
-    float g;        /* 0.0 .. 1.0 */
+    float g;        /* 0.0 .. 0.6 */
     float fc;       /* Гц, 200..3000 */
     float *buf_l;   /* історія лівого каналу, size = delay */
     float *buf_r;
