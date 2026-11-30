@@ -49,7 +49,7 @@ typedef struct {
     float g;
     float fc;
     int delay;
-    char hrir[16];   /* "off" | "auto" | "az:el" */
+    char hrir[16];   /* дефолт "ms:spreadr"; "off" | "auto" | "az:el" */
     time_t last_conf;
 } transaur_effect_t;
 
@@ -239,10 +239,14 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
     e->g = 0.6f;
     e->fc = 1200.0f;
     e->delay = 12;
-    strcpy(e->hrir, "off");
+    strcpy(e->hrir, "ms:spreadr");  /* рішення власника 30.11.2026; конфіг може перекрити */
     if (transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc) != 0) {
         free(e);
         return -ENOMEM;
+    }
+    if (transaur_set_hrir(&e->st, e->hrir) != 0) {
+        strcpy(e->hrir, "off");
+        transaur_set_hrir(&e->st, "off");
     }
     *pHandle = (effect_handle_t)e;
     return 0;

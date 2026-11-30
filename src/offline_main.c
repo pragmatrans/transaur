@@ -1,5 +1,5 @@
 /* Офлайн-обробник: build/transaur_offline <in.f32> <out.f32> <g> <delay> <fc> [hrir]
- * hrir: "off" (типово), "auto" або "<азимут>:<висота>", напр. "90:0".
+ * hrir: "ms:spreadr" (типово, рішення власника), "off", "auto" або "<азимут>:<висота>", напр. "90:0".
  * Формат: raw interleaved float32 stereo. */
 #include "transaur.h"
 
@@ -8,14 +8,14 @@
 
 int main(int argc, char **argv) {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc [hrir=off|auto|ms|ms:az|az:el]\n", argv[0]);
+        fprintf(stderr, "usage: %s in.f32 out.f32 g delay fc [hrir=ms:spreadr|off|auto|ms:az|az:el]\n", argv[0]);
         return 2;
     }
     const char *inp = argv[1], *outp = argv[2];
     float g = (float)atof(argv[3]);
     int delay = atoi(argv[4]);
     float fc = (float)atof(argv[5]);
-    const char *hrir = (argc > 6) ? argv[6] : "off";
+    const char *hrir = (argc > 6) ? argv[6] : "ms:spreadr";
 
     FILE *fi = fopen(inp, "rb");
     if (!fi) { perror("open in"); return 1; }

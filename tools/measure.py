@@ -35,7 +35,9 @@ def write_f32(path, s):
 
 
 def run(inp, out, g, delay, fc):
-    r = subprocess.run([BIN, inp, out, str(g), str(delay), str(fc)],
+    # hrir=off явно: міряємо саму крос-канальну мережу, а не дефолтний
+    # просторовий режим (він тепер ms:spreadr, рішення власника).
+    r = subprocess.run([BIN, inp, out, str(g), str(delay), str(fc), "off"],
                        capture_output=True, text=True)
     if r.returncode != 0:
         print("offline failed:", r.returncode, r.stderr)

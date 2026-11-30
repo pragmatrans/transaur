@@ -140,11 +140,12 @@ def main():
         if d > TOL:
             fails.append("згортка %s розходиться з еталоном: %.3e" % (spec, d))
 
-    # 3) hrir=off == запуск без аргументу
-    a0 = run(os.path.join(TMP, "_hr_in.f32"), os.path.join(TMP, "_h0.f32"), 0.6, 12, 1200.0, "off")
+    # 3) запуск без аргументу == дефолт ms:spreadr (рішення власника 30.11.2026);
+    #    hrir=off — окремий режим, він з дефолтом збігатись не мусить.
+    a0 = run(os.path.join(TMP, "_hr_in.f32"), os.path.join(TMP, "_h0.f32"), 0.6, 12, 1200.0, "ms:spreadr")
     a1 = run(os.path.join(TMP, "_hr_in.f32"), os.path.join(TMP, "_h1.f32"), 0.6, 12, 1200.0, None)
     if a0 != a1:
-        fails.append("hrir=off дає інший вихід, ніж без аргументу")
+        fails.append("дефолт без аргументу не збігається з hrir=ms:spreadr")
 
     # 4) гасіння крос-каналу з hrir=on. Метрика та сама, що в measure.py
     #    (leakage(lp, ref) — RMS(e_L - ref_L) у смузі 1.5 кГц), але еталон тут —
