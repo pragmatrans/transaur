@@ -32,6 +32,40 @@
 #define TRANSAUR_PI 3.14159265358979323846
 #define TRANSAUR_MS_HP_HZ 100.0f              /* нижче цього side не рендеримо */
 
+/* Вирівнювання АЧХ IR до 1 на всіх чистотах (фаза й ITD зберігаються).
+   S-канал дифузний, його не можна фарбувати HRTF: у таблиці АЧХ гуляє
+   -6..+5 дБ по смугах (на 90 градусах дальнє вухо взагалі -13 дБ), тому
+   рівень режиму залежав від матеріалу: ms -1.0, ms:180 +1.55 дБ на
+   тоновому тесті, а на музиці до +3.2 дБ. Плоска АЧХ = рівень 1:1 з off
+   на будь-якому матеріалі, ширину дають фаза й міжвухові затримки.
+   DC-бін прибираємо: IR не має нести сталу складову. */
+static void ir_flatten(float *h) {
+    double re[HRIR_TAPS], im[HRIR_TAPS], t[HRIR_TAPS];
+    for (int k = 0; k < HRIR_TAPS; k++) {
+        double sr = 0.0, si = 0.0;
+        for (int n = 0; n < HRIR_TAPS; n++) {
+            const double ph = 2.0 * TRANSAUR_PI * (double)k * (double)n / (double)HRIR_TAPS;
+            sr += h[n] * cos(ph);
+            si -= h[n] * sin(ph);
+        }
+        re[k] = sr; im[k] = si;
+    }
+    for (int k = 0; k < HRIR_TAPS; k++) {
+        const double mag = sqrt(re[k] * re[k] + im[k] * im[k]);
+        if (k == 0 || mag < 1e-6) { re[k] = im[k] = 0.0; continue; }
+        re[k] /= mag; im[k] /= mag;
+    }
+    for (int n = 0; n < HRIR_TAPS; n++) {
+        double v = 0.0;
+        for (int k = 0; k < HRIR_TAPS; k++) {
+            const double ph = 2.0 * TRANSAUR_PI * (double)k * (double)n / (double)HRIR_TAPS;
+            v += re[k] * cos(ph) - im[k] * sin(ph);
+        }
+        t[n] = v / (double)HRIR_TAPS;
+    }
+    for (int n = 0; n < HRIR_TAPS; n++) h[n] = (float)t[n];
+}
+
 /* Жорсткий лімітер: |y| <= 1.0, NaN/Inf -> 0. */
 static float limit(float v) {
     if (!isfinite(v)) return 0.0f;
@@ -132,6 +166,12 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
             e += h * h;
         }
         st->ms_gain = (e > 1e-9f) ? 1.0f / sqrtf(e) : 1.0f;
+        for (int t = 0; t < HRIR_TAPS; t++) {
+            st->ms_hsl[t] = hrir_table[st->hrir_side_az][0][0][t];
+            st->ms_hsr[t] = hrir_table[st->hrir_side_az][0][1][t];
+        }
+        ir_flatten(st->ms_hsl);
+        ir_flatten(st->ms_hsr);
         st->hrir_mode = TRANSAUR_HRIR_MS;
         return 0;
     }
@@ -169,8 +209,8 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
     hist[2 * p + 1] = shp;
 
     const float *hfl = hrir_table[0][0][0], *hfr = hrir_table[0][0][1];
-    const float *hsl = hrir_table[st->hrir_side_az][0][0];
-    const float *hsr = hrir_table[st->hrir_side_az][0][1];
+    const float *hsl = st->ms_hsl;
+    const float *hsr = st->ms_hsr;
     float mm = 0.0f, sl = 0.0f, sr = 0.0f;
     int k = p;
     for (int t = 0; t < HRIR_TAPS; t++) {
