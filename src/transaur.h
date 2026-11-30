@@ -31,6 +31,14 @@ typedef struct {
     int hrir_az;    /* індекс азимута в таблиці, 0..HRIR_NAZ-1 */
     int hrir_el;    /* індекс висоти, 0..HRIR_NEL-1 */
     int hrir_side_az; /* режим MS: індекс азимута S-каналу */
+    int ms_pair;      /* режим MS: 1 = симетрична пара ±az замість одного HRIR */
+    float *ms_hsl;    /* режим MS: змішаний IR S для лівого каналу */
+    float *ms_hsr;    /* режим MS: змішаний IR S для правого каналу */
+    int ms_spread;    /* режим MS: розкладання S на кілька джерел */
+    int ms_refl;      /* режим MS: ранні відбиття з лінії затримки */
+    float *ms_dl;     /* лінія затримки S (моно) */
+    int ms_dlpos;
+    float ms_lp;      /* ФНЧ для відбиттів */
     float lp_s;     /* режим MS: стан ФВЧ 100 Гц на S */
     float a_s;
     float ms_gain;  /* режим MS: нормування фронтального IR */

@@ -23,6 +23,8 @@
  * ms:0 за спекою тотожний off: нульовий side-напрямок нічого не додає,
  * тож режим вимикається.
  */
+#define MS_DL 1536  /* 32 мс при 48 кГц — лінія затримки для ранніх відбиттів */
+
 #include "transaur.h"
 
 #include <math.h>
@@ -66,15 +68,26 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->a = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)fc / (double)sample_rate);
     st->a_s = 1.0f - (float)exp(-2.0 * TRANSAUR_PI * (double)TRANSAUR_MS_HP_HZ / (double)sample_rate);
     st->ms_gain = 1.0f;
+    st->ms_pair = 0;
+    st->ms_spread = 0;
+    st->ms_refl = 0;
+    st->ms_dlpos = 0;
+    st->ms_lp = 0.0f;
 
     st->buf_l = (float *)calloc((size_t)delay, sizeof(float));
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
     st->hbuf = (float *)calloc(2 * (size_t)HRIR_TAPS, sizeof(float));
-    if (!st->buf_l || !st->buf_r || !st->hbuf) {
+    st->ms_hsl = (float *)calloc((size_t)HRIR_TAPS, sizeof(float));
+    st->ms_hsr = (float *)calloc((size_t)HRIR_TAPS, sizeof(float));
+    st->ms_dl = (float *)calloc((size_t)MS_DL, sizeof(float));
+    if (!st->buf_l || !st->buf_r || !st->hbuf || !st->ms_hsl || !st->ms_hsr || !st->ms_dl) {
         free(st->buf_l);
         free(st->buf_r);
         free(st->hbuf);
-        st->buf_l = st->buf_r = st->hbuf = NULL;
+        free(st->ms_hsl);
+        free(st->ms_hsr);
+        free(st->ms_dl);
+        st->buf_l = st->buf_r = st->hbuf = st->ms_hsl = st->ms_hsr = st->ms_dl = NULL;
         return -1;
     }
     return 0;
@@ -96,7 +109,10 @@ void transaur_free(transaur_t *st) {
     free(st->buf_l);
     free(st->buf_r);
     free(st->hbuf);
-    st->buf_l = st->buf_r = st->hbuf = NULL;
+    free(st->ms_hsl);
+    free(st->ms_hsr);
+    free(st->ms_dl);
+    st->buf_l = st->buf_r = st->hbuf = st->ms_hsl = st->ms_hsr = st->ms_dl = NULL;
 }
 
 int transaur_set_hrir(transaur_t *st, const char *spec) {
@@ -113,18 +129,70 @@ int transaur_set_hrir(transaur_t *st, const char *spec) {
     }
     if (strncmp(spec, "ms", 2) == 0 && (spec[2] == 0 || spec[2] == ':')) {
         long az = 90;  /* типовий side-напрямок */
-        if (spec[2] == ':') {
-            char *end = NULL;
-            az = strtol(spec + 3, &end, 10);
-            if (!end || end == spec + 3 || *end != '\0') return -1;
+        int pair = 0, rear = 0, spread = 0;
+        const char *p = spec + 2;
+        if (*p == ':') {
+            p++;
+            if (strncmp(p, "spreadr", 7) == 0) { pair = 1; spread = 1; rear = 1; p += 7; }
+            else if (strncmp(p, "spread", 6) == 0) { pair = 1; spread = 1; p += 6; }
+            else if (strncmp(p, "pairr", 5) == 0) { pair = 1; rear = 1; p += 5; }
+            else if (strncmp(p, "pair", 4) == 0) { pair = 1; p += 4; }
+            if (*p == ':') p++;
+            if (*p) {
+                char *end = NULL;
+                az = strtol(p, &end, 10);
+                if (!end || end == p || *end != '\0') return -1;
+            }
         }
         if (az < -359 || az > 359) return -1;
         az = ((az % 360) + 360) % 360;
-        if (az == 0) {  /* ms:0 — вироджений, тотожний off */
+        if (az == 0 && !pair) {  /* ms:0 — вироджений, тотожний off */
             st->hrir_mode = TRANSAUR_HRIR_OFF;
             return 0;
         }
         st->hrir_side_az = (int)(((az + 15) / 30) % HRIR_NAZ);
+        st->ms_pair = pair;
+        st->ms_spread = spread;
+        st->ms_refl = rear;
+        if (pair) {
+            /* Знакова форма: лівий канал S йде через IR лівого боку (−az),
+               правий — через IR правого боку (+az) з протилежним знаком.
+               Дає сильну протифазу (ширина) і нульовий перекіс рівнів.
+               spread додає ще два джерела ззаду-збоку (az+30, az+60). */
+            static const int off[3] = { 0, 30, 60 };
+            static const float wgt[3] = { 1.0f, 0.70f, 0.45f };
+            const int nk = spread ? 3 : 1;
+            const float k = 1.0f;
+            for (int t = 0; t < HRIR_TAPS; t++) {
+                st->ms_hsl[t] = 0.0f;
+                st->ms_hsr[t] = 0.0f;
+            }
+            for (int n = 0; n < nk; n++) {
+                const long aL = (long)az + off[n];
+                const int iL = (int)(((360 - (aL % 360) + 15) / 30) % HRIR_NAZ);
+                const int iR = (int)(((aL + 15) / 30) % HRIR_NAZ);
+                for (int t = 0; t < HRIR_TAPS; t++) {
+                    st->ms_hsl[t] += k * wgt[n] * hrir_table[iL][0][0][t];
+                    st->ms_hsr[t] -= k * wgt[n] * hrir_table[iR][0][1][t];
+                }
+            }
+            /* нормуємо змішаний IR до енергії одного азимута (щоб A/B був чесний) */
+            {
+                const int iR0 = (int)(((az + 15) / 30) % HRIR_NAZ);
+                float e_ref = 0.0f, e_mix = 0.0f;
+                for (int t = 0; t < HRIR_TAPS; t++) {
+                    e_ref += hrir_table[iR0][0][1][t] * hrir_table[iR0][0][1][t];
+                    e_mix += st->ms_hsl[t] * st->ms_hsl[t] + st->ms_hsr[t] * st->ms_hsr[t];
+                }
+                if (e_mix > 1e-20f) {
+                    const float sc = 0.70f * sqrtf(e_ref / (0.5f * e_mix));
+                    for (int t = 0; t < HRIR_TAPS; t++) {
+                        st->ms_hsl[t] *= sc;
+                        st->ms_hsr[t] *= sc;
+                    }
+                }
+            }
+        }
         /* нормування: енергія середнього фронтального IR -> 1 */
         float e = 0.0f;
         for (int t = 0; t < HRIR_TAPS; t++) {
@@ -169,8 +237,8 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
     hist[2 * p + 1] = shp;
 
     const float *hfl = hrir_table[0][0][0], *hfr = hrir_table[0][0][1];
-    const float *hsl = hrir_table[st->hrir_side_az][0][0];
-    const float *hsr = hrir_table[st->hrir_side_az][0][1];
+    const float *hsl = st->ms_pair ? st->ms_hsl : hrir_table[st->hrir_side_az][0][0];
+    const float *hsr = st->ms_pair ? st->ms_hsr : hrir_table[st->hrir_side_az][0][1];
     float mm = 0.0f, sl = 0.0f, sr = 0.0f;
     int k = p;
     for (int t = 0; t < HRIR_TAPS; t++) {
@@ -179,6 +247,24 @@ static void hrir_ms_frame(transaur_t *st, float xl, float xr, float *ol, float *
         sl += hsl[t] * hs;
         sr += hsr[t] * hs;
         if (--k < 0) k = HRIR_TAPS - 1;
+    }
+
+    if (st->ms_pair && st->ms_refl) {
+        /* ранні відбиття: 13/19/27 мс, протифазно в L/R, трохи приглушені —
+           дають «огорожу» навколо голови, не забираючи ширину */
+        static const int dly[3] = { 624, 912, 1296 };
+        static const float gn[3] = { 0.30f, 0.22f, 0.15f };
+        st->ms_dl[st->ms_dlpos] = shp;
+        float e = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            int kk = st->ms_dlpos - dly[i];
+            if (kk < 0) kk += MS_DL;
+            e += gn[i] * st->ms_dl[kk];
+        }
+        st->ms_lp += 0.25f * (e - st->ms_lp);
+        sl += st->ms_lp;
+        sr -= st->ms_lp;
+        if (++st->ms_dlpos == MS_DL) st->ms_dlpos = 0;
     }
 
     if (++st->hpos == HRIR_TAPS) st->hpos = 0;
