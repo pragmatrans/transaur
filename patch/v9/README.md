@@ -10,7 +10,7 @@ XML лишається валідним, повторний прогін ніч�
 |---|---|
 | `external/transaur/` | новий каталог: ядро DSP + обгортка ефекту + `Android.bp` |
 | `vendor/lenovo/TB520FU/proprietary/vendor/etc/audio/sku_pineapple/audio_effects.xml` | `+<library name="transaur" path="libtransaur.so"/>` і `+<effect name="transaur" uuid="7a1f0c2f-9b21-4c33-9a55-1e2b3c4d5e6f"/>` |
-| `device/lenovo/TB520FU/device.mk` | `PRODUCT_PACKAGES += libtransaur` |
+| `device/lenovo/TB520FU/device.mk` | `PRODUCT_PACKAGES += libtransaur`; блок `LunarisDolby` закоментовано (UI інертний, DAP-бекенд лишається) |
 
 Діфи для ручного застосування: `audio_effects.xml.diff`, `device.mk.diff`.
 
@@ -50,6 +50,9 @@ adb root && adb shell "echo 'g=0.6 delay=12 fc=1200' > /data/vendor/transaur.con
 Якщо стало порожньо/дзвінко — зменшити `g` до 0.4, потім 0.3.
 
 ## Відкат
+
+LunarisDolby повертається розкоментуванням двох рядків у `device.mk` (у файлі лишився
+маркер `# transaur: LunarisDolby вимкнено`).
 
 ```bash
 git checkout -- device/lenovo/TB520FU/device.mk \

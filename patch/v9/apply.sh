@@ -92,6 +92,31 @@ PY
     say "PRODUCT_PACKAGES += libtransaur"
 fi
 
+echo "== прибираємо LunarisDolby (UI-обгортка Dolby, на цьому порі інертна)"
+MK="$AOSP/$DEVICE/device.mk"
+if grep -q "# transaur: LunarisDolby вимкнено" "$MK"; then
+    say "LunarisDolby: вже вимкнено"
+elif ! grep -q "    LunarisDolby" "$MK"; then
+    say "LunarisDolby: у device.mk не згадується — нічого робити"
+else
+    python3 - "$MK" <<'PYX'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = """PRODUCT_PACKAGES += \\
+    LunarisDolby"""
+new = """# transaur: LunarisDolby вимкнено (UI-обгортка інертна; DAP-бекенд лишається).
+# Повернути: розкоментувати два рядки нижче й перезібрати.
+# PRODUCT_PACKAGES += \\
+#     LunarisDolby"""
+assert old in s, "немає блоку LunarisDolby"
+open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+PYX
+    grep -q "# transaur: LunarisDolby вимкнено" "$MK" \
+        && say "LunarisDolby: закоментовано (DAP-бекенд не чіпали)" \
+        || say "УВАГА: не вдалось закоментувати LunarisDolby — зроби вручну"
+fi
+
 echo
 echo "== готово. Далі:"
 echo "   m libtransaur && ls -l \$OUT/vendor/lib64/soundfx/libtransaur.so"
