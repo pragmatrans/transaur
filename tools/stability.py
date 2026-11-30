@@ -22,6 +22,7 @@ BIN = "build/transaur_offline"
 G_VALUES = [0.4, 0.6, 0.9]
 DELAYS = [4, 12, 32]
 FCS = [300.0, 1200.0, 3000.0]
+HRIR_SPECS = ["0:0", "90:0", "180:0", "270:30", "auto"]
 
 
 def write(path, s):
@@ -35,8 +36,11 @@ def read(path):
     return list(struct.unpack("<%df" % n, data[: n * 4]))
 
 
-def run(inp, out, g, d, fc):
-    r = subprocess.run([BIN, inp, out, str(g), str(d), str(fc)], capture_output=True, text=True)
+def run(inp, out, g, d, fc, hrir=None):
+    args = [BIN, inp, out, str(g), str(d), str(fc)]
+    if hrir is not None:
+        args.append(hrir)
+    r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode != 0:
         print("offline failed:", r.stderr)
         sys.exit(1)
@@ -83,6 +87,21 @@ def main():
             if m > 1.0:
                 fails.append("підсилення %.2f > 1.0: %s g=%.1f d=%d fc=%.0f" % (m, name, g, d, fc))
 
+    # 3) те саме з увімкненим HRIR-шаром: згортка додає ще один шлях до розгону,
+    #    а лімітер стоїть ПІСЛЯ неї, тому перевіряємо всі напрямки й auto.
+    for name, sig in signals():
+        write("build/_st_in.f32", sig)
+        for spec, g, d, fc in itertools.product(HRIR_SPECS, [0.6, 0.9], [4, 12], [300.0, 3000.0]):
+            out = run("build/_st_in.f32", "build/_st_out.f32", g, d, fc, spec)
+            if any(v != v or v in (float("inf"), float("-inf")) for v in out):
+                fails.append("NaN/Inf: %s hrir=%s g=%.1f d=%d fc=%.0f" % (name, spec, g, d, fc))
+                continue
+            m = max(abs(v) for v in out) if out else 0.0
+            if m > worst[0]:
+                worst = (m, "%s hrir=%s g=%.1f d=%d fc=%.0f" % (name, spec, g, d, fc))
+            if m > 1.0:
+                fails.append("підсилення %.2f > 1.0: %s hrir=%s g=%.1f d=%d fc=%.0f" % (
+                    m, name, spec, g, d, fc))
     print("найгучніший вихід: %.3f (%s)" % (worst[0], worst[1]))
     if fails:
         print("\nFAIL (%d):" % len(fails))
