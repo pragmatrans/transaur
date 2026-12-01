@@ -54,6 +54,14 @@
 
 #define TRANSAUR_CONF "/data/vendor/transaur.conf"
 
+/* id параметра лежить на початку p->data. Раніше це був хелпер зі стабів — і його
+   не було в реальних заголовках, тому збірка на білд-хості падала. Тепер — тут. */
+static uint32_t param_id(const char *data) {
+    uint32_t id = 0;
+    memcpy(&id, data, sizeof(id));
+    return id;
+}
+
 /* Наші uuid. type — власний (не AOSP), щоб не конфліктувати зі стандартними. */
 static const effect_uuid_t kType = {0x7a1f0c2e, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
 static const effect_uuid_t kImpl = {0x7a1f0c2f, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
@@ -207,7 +215,7 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
             const effect_param_t *p = (const effect_param_t *)pCmdData;
             if (p->psize < sizeof(uint32_t)) return -EINVAL;
             if (sizeof(effect_param_t) + p->psize + p->vsize > cmdSize) return -EINVAL;
-            uint32_t id = fxp_get_id(p->data);
+            uint32_t id = param_id(p->data);
             const int16_t *val = (const int16_t *)(p->data + p->psize);
             switch (id) {
                 case PARAM_STRENGTH: e->g = (float)val[0] / 1000.0f; break;
@@ -222,7 +230,7 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
 
         case EFFECT_CMD_GET_PARAM: {
             if (!pCmdData || !replySize || !pReplyData) return -EINVAL;
-            uint32_t id = fxp_get_id(pCmdData);
+            uint32_t id = param_id((const char *)pCmdData + sizeof(effect_param_t));
             effect_param_t *p = (effect_param_t *)pReplyData;
             int16_t value = 0;
             switch (id) {

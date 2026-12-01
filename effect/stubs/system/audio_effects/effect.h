@@ -97,12 +97,6 @@ typedef struct audio_config_s {
 #define EPPORT_NOT_FOUND (-5)
 
 
-static inline uint32_t fxp_get_id(const void *fxp) {
-    const uint8_t *p = (const uint8_t *)fxp;
-    return (uint32_t)p[2] | ((uint32_t)p[3] << 8) | ((uint32_t)p[4] << 16) |
-           ((uint32_t)p[5] << 24);
-}
-
 static inline void fxp_set_status(void *fxp, int32_t status) {
     uint8_t *p = (uint8_t *)fxp;
     p[0] = (uint8_t)(status & 0xFF);
