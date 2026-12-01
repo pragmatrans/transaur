@@ -34,6 +34,8 @@ typedef struct {
     float lp_s;     /* режим MS: стан ФВЧ 100 Гц на S */
     float a_s;
     float ms_gain;  /* режим MS: нормування фронтального IR */
+    float ms_hsl[HRIR_TAPS]; /* S для лівого вуха: IR з плоскою АЧХ */
+    float ms_hsr[HRIR_TAPS]; /* те саме для правого */
     float *hbuf;    /* історія входу для згортки, 2*HRIR_TAPS */
     int hpos;
 } transaur_t;
