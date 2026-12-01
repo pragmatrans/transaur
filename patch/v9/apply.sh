@@ -52,7 +52,11 @@ fi
 
 echo "== код у дерево"
 mkdir -p "$AOSP/external/transaur"
+# rom/ НЕ копіюємо: його вміст їде окремо в device tree. Інакше Soong підхоплює
+# external/transaur/rom/audioeq/Android.bp і падає — там android_app_import шукає
+# audioeq.apk поруч із собою (знайдено на реальній збірці 01.12).
 rsync -a --delete --exclude .git --exclude build --exclude 'effect/stubs' \
+      --exclude 'rom' --exclude 'patch' --exclude 'tools' --exclude '.github' \
       "$SRC_REPO/" "$AOSP/external/transaur/"
 say "external/transaur: $(du -sh "$AOSP/external/transaur" | cut -f1)"
 
