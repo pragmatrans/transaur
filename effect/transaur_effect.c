@@ -105,7 +105,7 @@ static const effect_descriptor_t kDescriptor = {
         .flags = EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_LAST | EFFECT_FLAG_VOLUME_CTRL,
         .cpuLoad = 1,
         .memoryUsage = 64,
-        .implementation = "Hermes transaur",
+        .implementor = "Hermes transaur",
         .name = "Transaural Crosstalk Canceller",
 };
 

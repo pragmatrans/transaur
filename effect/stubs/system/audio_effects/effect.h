@@ -53,8 +53,8 @@ typedef struct effect_descriptor_s {
     uint32_t flags;
     uint16_t cpuLoad;
     uint16_t memoryUsage;
-    uint8_t implementation[64];
-    uint8_t name[64];
+    char name[64];        /* у платформі: name, потім implementor */
+    char implementor[64];
 } effect_descriptor_t;
 
 /* команди ефекту (стабільні значення з effect.h) */
