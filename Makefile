@@ -10,10 +10,16 @@ build:
 build/transaur_offline: src/transaur.c src/hrir_table.c src/offline_main.c src/transaur.h src/hrir_table.h | build
 	$(CC) $(CFLAGS) -o $@ src/transaur.c src/hrir_table.c src/offline_main.c $(LDLIBS)
 
+# Компіляційна перевірка самого ефекту (у AOSP-дереві його збирає Soong, а локально —
+# ні, тому помилки в effect/*.c виявлялись лише на білд-хості. Тепер ловимо тут.)
+effect-check: | build
+	$(CC) -fsyntax-only -std=c11 -Wall -Wextra -Ieffect/stubs -Isrc \
+	    effect/transaur_effect.c effect/transaur_conf.c
+
 fixtures: | build
 	python3 tools/gen_fixtures.py
 
-test: all fixtures
+test: all effect-check fixtures
 	python3 tools/measure.py
 	python3 tools/hrir_check.py
 	python3 tools/stability.py

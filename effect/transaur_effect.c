@@ -205,8 +205,10 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
         case EFFECT_CMD_SET_PARAM: {
             if (!pCmdData || cmdSize < sizeof(effect_param_t)) return -EINVAL;
             const effect_param_t *p = (const effect_param_t *)pCmdData;
+            if (p->psize < sizeof(uint32_t)) return -EINVAL;
+            if (sizeof(effect_param_t) + p->psize + p->vsize > cmdSize) return -EINVAL;
             uint32_t id = fxp_get_id(p->data);
-            const int16_t *val = (const int16_t *)(p->data + FXP_SIZE);
+            const int16_t *val = (const int16_t *)(p->data + p->psize);
             switch (id) {
                 case PARAM_STRENGTH: e->g = (float)val[0] / 1000.0f; break;
                 case PARAM_DELAY: e->delay = val[0] < 4 ? 4 : (val[0] > 32 ? 32 : val[0]); break;
@@ -229,9 +231,15 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
                 case PARAM_FC: value = (int16_t)e->fc; break;
                 default: return -EINVAL;
             }
-            p->dataSize = sizeof(int16_t);
-            memcpy(p->data + FXP_SIZE, &value, sizeof(value));
-            *replySize = sizeof(effect_param_t) + FXP_SIZE + sizeof(int16_t);
+            /* Відповідь: status|psize|vsize|param|value — так, як читає AudioFlinger. */
+            uint32_t need = sizeof(effect_param_t) + sizeof(uint32_t) + sizeof(int16_t);
+            if (*replySize < need) return -ENOSPC;
+            p->status = 0;
+            p->psize = sizeof(uint32_t);
+            p->vsize = sizeof(int16_t);
+            memcpy(p->data, &id, sizeof(id));
+            memcpy(p->data + p->psize, &value, sizeof(value));
+            *replySize = need;
             return 0;
         }
 

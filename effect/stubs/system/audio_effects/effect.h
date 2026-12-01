@@ -32,12 +32,19 @@ typedef struct audio_buffer_s {
     };
 } audio_buffer_t;
 
+/* Реальний ABI платформи (system/audio_effect.h): status/psize/vsize + гнучкий data[].
+   Раніше тут був вигаданий cmdSize/retSize/dataSize — через це код SET/GET_PARAM
+   компілювався, але не збігався з тим, що реально приходить від AudioFlinger. */
 typedef struct effect_param_s {
-    uint32_t cmdSize;
-    uint32_t retSize;
-    uint32_t dataSize; /* звернення до змінної довжини */
-    char data[];
+    int32_t  status;
+    uint32_t psize;
+    uint32_t vsize;
+    char     data[];
 } effect_param_t;
+
+#ifndef FXP_SIZE
+#define FXP_SIZE(p) ((p)->psize)
+#endif
 
 typedef struct effect_descriptor_s {
     effect_uuid_t type;
@@ -89,7 +96,6 @@ typedef struct audio_config_s {
 #define EPSIZE sizeof(effect_param_t)
 #define EPPORT_NOT_FOUND (-5)
 
-#define FXP_SIZE 6 /* status(2) + param id(4) */
 
 static inline uint32_t fxp_get_id(const void *fxp) {
     const uint8_t *p = (const uint8_t *)fxp;
