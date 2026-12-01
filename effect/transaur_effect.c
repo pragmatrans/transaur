@@ -52,7 +52,12 @@
 #include "transaur.h"
 #include "transaur_conf.h"
 
-#define TRANSAUR_CONF "/data/vendor/transaur.conf"
+/* Конфіг у /data/misc/audio (рідний каталог audioserver, тип audio_data_file).
+   У /data/vendor тримати не можна: audioserver — core-домен, і neverallow у
+   system/sepolicy/private/domain.te прямо забороняє йому читати /data/vendor за шляхом
+   (Treble: core ↔ vendor спілкуються лише через відкриті fd/hwbinder). Перевірено збіркою 01.12. */
+#define TRANSAUR_CONF      "/data/misc/audio/transaur.conf"
+#define TRANSAUR_CONF_ETC  "/vendor/etc/transaur.conf"   /* дефолти, якщо користувач ще не писав */
 
 /* id параметра лежить на початку p->data. Раніше це був хелпер зі стабів — і його
    не було в реальних заголовках, тому збірка на білд-хості падала. Тепер — тут. */
@@ -123,6 +128,7 @@ static void refresh_conf(transaur_effect_t *e) {
     e->last_conf = now;
 
     FILE *f = fopen(TRANSAUR_CONF, "re");
+    if (!f) f = fopen(TRANSAUR_CONF_ETC, "re");   /* ще не перезаписували — беремо дефолт із ROM */
     if (!f) return;
     transaur_conf_t c = {.g = e->g, .fc = e->fc, .delay = e->delay};
     strncpy(c.hrir, e->hrir, sizeof(c.hrir) - 1);

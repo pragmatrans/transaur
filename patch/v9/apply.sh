@@ -176,14 +176,18 @@ fi
 mkdir -p "$AOSP/$DEVICE/transaur/init" "$AOSP/$DEVICE/transaur/conf" "$AOSP/$DEVICE/sepolicy/vendor"
 cp "$HERE/../../rom/init/transaur.rc"  "$AOSP/$DEVICE/transaur/init/transaur.rc"
 cp "$HERE/../../rom/conf/transaur.conf" "$AOSP/$DEVICE/transaur/conf/transaur.conf"
-cp "$HERE/../../rom/sepolicy/transaur_conf.te" "$AOSP/$DEVICE/sepolicy/vendor/transaur_conf.te"
+# transaur_conf.te більше не потрібен: конфіг живе в /data/misc/audio з типом audio_data_file
 FC="$AOSP/$DEVICE/sepolicy/vendor/file_contexts"
-if ! grep -q "transaur_conf_file" "$FC" 2>/dev/null; then
-    cat "$HERE/../../rom/sepolicy/file_contexts.fragment" >> "$FC"
-    say "file_contexts: додано transaur_conf_file"
-else
-    say "file_contexts: вже є"
+if grep -q "transaur_conf_file" "$FC" 2>/dev/null; then
+    python3 - "$FC" <<'PYX'
+import sys
+p = sys.argv[1]
+keep = [l for l in open(p, encoding="utf-8").read().splitlines() if "transaur_conf_file" not in l]
+open(p, "w", encoding="utf-8").write("\n".join(keep) + "\n")
+PYX
+    say "file_contexts: прибрано застарілий transaur_conf_file"
 fi
+rm -f "$AOSP/$DEVICE/sepolicy/vendor/transaur_conf.te"
 
 echo
 echo "== готово. Далі:"

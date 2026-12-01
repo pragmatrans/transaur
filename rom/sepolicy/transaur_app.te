@@ -1,9 +1,9 @@
 # Вузький домен для нашого еквалайзера: єдина додаткова можливість —
-# запис конфігу системного ефекту transaur у /data/vendor/transaur.conf.
+# запис конфігу системного ефекту transaur у /data/misc/audio/transaur.conf.
+# Тип файлу — стандартний audio_data_file (каталог audioserver), тому власний
+# тип не потрібен: /data/vendor недосяжний для audioserver через neverallow (Treble).
 type transaur_app, domain;
 app_domain(transaur_app)
 
-# /data/vendor/transaur.conf
-allow transaur_app vendor_data_file:dir { search add_name write };
-allow transaur_app vendor_data_file:file { create open read write getattr };
-allow transaur_app transaur_conf_file:file { create open write getattr read };
+allow transaur_app audio_data_file:dir { search write add_name };
+allow transaur_app audio_data_file:file { create open read write getattr };

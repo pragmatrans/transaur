@@ -1,1 +1,1 @@
-user=_app isPrivApp=true name=ua.pp.audioeq domain=transaur_app type=transaur_app levelFrom=all
+user=_app name=ua.pp.audioeq domain=transaur_app type=privapp_data_file levelFrom=all
