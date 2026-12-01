@@ -5,6 +5,8 @@ android_app_import {
     name: "audioeq",
     apk: "audioeq.apk",
     presigned: true,
+    // обов'язково для presigned APK із targetSdk>=30: Soong інакше зіпсує v2-підпис
+    preprocessed: true,
     privileged: true,
     system_ext_specific: true,
     dex_preopt: {
