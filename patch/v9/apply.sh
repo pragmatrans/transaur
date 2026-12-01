@@ -14,6 +14,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC_REPO="${SRC_REPO:-$HERE/../..}"          # корінь репо transaur
 CHECK=0
 [ "${1:-}" = "--check" ] && CHECK=1
+NO_DOLBY=0
+for arg in "$@"; do [ "$arg" = "--no-dolby-ui" ] && NO_DOLBY=1; done
 
 say() { printf '  %s\n' "$*"; }
 die() { printf '!! %s\n' "$*" >&2; exit 1; }
@@ -25,11 +27,13 @@ FX="$AOSP/$VENDOR/proprietary/vendor/etc/audio/sku_pineapple/audio_effects.xml"
 [ -f "$FX" ] || die "нема audio_effects.xml у $VENDOR"
 
 echo "== перевірка стану"
-if grep -q "libtransaur" "$FX"; then
+# «Готово» = є І library, І effect. Інакше після збою посередині (вставили library,
+# effect не вставили) повторний запуск бачив би «вже зареєстровано» і лишав файл напівпатченим.
+if grep -q "libtransaur" "$FX" && grep -q 'uuid="7a1f0c2f' "$FX"; then
     say "audio_effects.xml: вже зареєстровано"
     FX_DONE=1
 else
-    say "audio_effects.xml: треба додати"
+    say "audio_effects.xml: треба додати (або дозаповнити)"
     FX_DONE=0
 fi
 if grep -q "libtransaur" "$AOSP/$DEVICE/device.mk"; then
@@ -64,12 +68,13 @@ if "libtransaur" not in s:
         '        <library name="gamedap" path="libswgamedap.so"/>\n'
         '        <!--TRANSAUR-->\n'
         '        <library name="transaur" path="libtransaur.so"/>', 1)
+if 'uuid="7a1f0c2f' not in s:
     s = s.replace(
         '<effect name="gamedap" library="gamedap" uuid="3783c334-d3a0-4d13-874f-0032e5fb80e2" />',
         '<effect name="gamedap" library="gamedap" uuid="3783c334-d3a0-4d13-874f-0032e5fb80e2" />\n'
         '        <effect name="transaur" library="transaur" '
         'uuid="7a1f0c2f-9b21-4c33-9a55-1e2b3c4d5e6f" />', 1)
-    open(p, "w", encoding="utf-8").write(s)
+open(p, "w", encoding="utf-8").write(s)
 PY
     grep -q "libtransaur" "$FX" || die "не вдалось вставити library"
     grep -q 'uuid="7a1f0c2f' "$FX" || die "не вдалось вставити effect"
@@ -77,46 +82,55 @@ PY
 fi
 
 echo "== патч device.mk"
-if [ "$MK_DONE" = 0 ]; then
-    python3 - "$AOSP/$DEVICE/device.mk" <<'PY'
+# Без якорів: PRODUCT_PACKAGES/PRODUCT_COPY_FILES — накопичувальні, порядок не важливий.
+# Раніше чіплялись за рядок "    LunarisDolby", і якби в дереві він стояв не останнім,
+# патч падав би на assert — або, гірше, тихо не додавав пакет. Тепер — один блок у кінець.
+MK="$AOSP/$DEVICE/device.mk"
+if grep -q "transaur: packages" "$MK"; then
+    say "device.mk: блок transaur вже є"
+else
+    python3 - "$MK" "${EQU_APK:-}" <<'PYX'
 import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-anchor = "    LunarisDolby\n"
-if "libtransaur" not in s:
-    assert anchor in s, "немає якоря LunarisDolby у device.mk"
-    s = s.replace(anchor, anchor +
-        "\n# Transaural crossfeed: власний системний ефект просторовості (external/transaur)\n"
-        "PRODUCT_PACKAGES += \\\n    libtransaur\n", 1)
-    open(p, "w", encoding="utf-8").write(s)
-PY
-    grep -q "libtransaur" "$AOSP/$DEVICE/device.mk" || die "не вдалось оновити device.mk"
-    say "PRODUCT_PACKAGES += libtransaur"
+p, apk = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
+pkgs = ["libtransaur"] + (["audioeq"] if apk else [])
+block = ("\n# transaur: packages — власний системний ефект просторовості"
+         + (" + застосунок керування" if apk else "") + "\n"
+         + "PRODUCT_PACKAGES += \\\n" + " \\\n".join("    " + x for x in pkgs) + "\n\n"
+         + "# transaur: конфіг ефекту (init створює /data/vendor/transaur.conf) + init-скрипт\n"
+         + "PRODUCT_COPY_FILES += \\\n"
+         + "    $(LOCAL_PATH)/transaur/conf/transaur.conf:$(TARGET_COPY_OUT_VENDOR)/etc/transaur.conf \\\n"
+         + "    $(LOCAL_PATH)/transaur/init/transaur.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/transaur.rc\n")
+open(p, "a", encoding="utf-8").write(block)
+PYX
+    grep -q "libtransaur" "$MK" || die "не вдалось оновити device.mk"
+    say "PRODUCT_PACKAGES: libtransaur${EQU_APK:+ + audioeq}; COPY_FILES: конфіг + init"
 fi
 
-echo "== прибираємо LunarisDolby (UI-обгортка Dolby, на цьому порі інертна)"
+echo "== LunarisDolby"
+# За замовчуванням НЕ чіпаємо: це лише UI-обгортка Dolby, вона нічого не ламає, а будь-яка
+# зміна списку пакетів — зайвий ризик для прошивки. Прибрати можна явно: --no-dolby-ui
 MK="$AOSP/$DEVICE/device.mk"
-if grep -q "# transaur: LunarisDolby вимкнено" "$MK"; then
+if [ "$NO_DOLBY" = 0 ]; then
+    say "LunarisDolby: лишаємо (щоб прибрати — ./apply.sh --no-dolby-ui)"
+elif grep -q "# transaur: LunarisDolby вимкнено" "$MK"; then
     say "LunarisDolby: вже вимкнено"
-elif ! grep -q "    LunarisDolby" "$MK"; then
-    say "LunarisDolby: у device.mk не згадується — нічого робити"
 else
     python3 - "$MK" <<'PYX'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-old = """PRODUCT_PACKAGES += \\
-    LunarisDolby"""
-new = """# transaur: LunarisDolby вимкнено (UI-обгортка інертна; DAP-бекенд лишається).
-# Повернути: розкоментувати два рядки нижче й перезібрати.
-# PRODUCT_PACKAGES += \\
-#     LunarisDolby"""
-assert old in s, "немає блоку LunarisDolby"
+old = "PRODUCT_PACKAGES += \\\n    LunarisDolby"
+if old not in s:
+    print("SKIP: LunarisDolby не останній у списку — пакет лишено (це безпечно)")
+    raise SystemExit(0)
+new = ("# transaur: LunarisDolby вимкнено (UI-обгортка інертна; DAP-бекенд лишається).\n"
+       "# Повернути: розкоментувати два рядки нижче й перезібрати.\n"
+       "# PRODUCT_PACKAGES += \\\n#     LunarisDolby")
 open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
 PYX
     grep -q "# transaur: LunarisDolby вимкнено" "$MK" \
         && say "LunarisDolby: закоментовано (DAP-бекенд не чіпали)" \
-        || say "УВАГА: не вдалось закоментувати LunarisDolby — зроби вручну"
+        || say "LunarisDolby: лишено — блок не останній (безпечно)"
 fi
 
 echo "== застосунок у збірку + SELinux-політика"
@@ -150,47 +164,6 @@ if ! grep -q "transaur_conf_file" "$FC" 2>/dev/null; then
     say "file_contexts: додано transaur_conf_file"
 else
     say "file_contexts: вже є"
-fi
-
-MK="$AOSP/$DEVICE/device.mk"
-if ! grep -q "transaur/conf/transaur.conf" "$MK"; then
-    python3 - "$MK" <<'PYX'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-anchor = "    libtransaur\n"
-add = """
-# transaur: конфіг ефекту (init створює /data/vendor/transaur.conf) + init-скрипт
-PRODUCT_COPY_FILES += \\
-    $(LOCAL_PATH)/transaur/conf/transaur.conf:$(TARGET_COPY_OUT_VENDOR)/etc/transaur.conf \\
-    $(LOCAL_PATH)/transaur/init/transaur.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/transaur.rc
-"""
-if anchor in s and "transaur/conf/transaur.conf" not in s:
-    s = s.replace(anchor, anchor + add, 1)
-    open(p, "w", encoding="utf-8").write(s)
-PYX
-    grep -q "transaur/conf/transaur.conf" "$MK" && say "PRODUCT_COPY_FILES: конфіг + init додано" || say "УВАГА: не вдалось додати PRODUCT_COPY_FILES"
-else
-    say "PRODUCT_COPY_FILES: вже є"
-fi
-
-if [ -n "${EQU_APK:-}" ] && [ -f "${EQU_APK:-}" ]; then
-    MK="$AOSP/$DEVICE/device.mk"
-    if ! grep -q "    audioeq" "$MK"; then
-        python3 - "$MK" <<'PYX'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "    libtransaur\n"
-new = "    libtransaur \\\n    audioeq\n"
-if old in s and "    audioeq\n" not in s:
-    s = s.replace(old, new, 1)
-    open(p, "w", encoding="utf-8").write(s)
-PYX
-        grep -q "    audioeq" "$MK" && say "PRODUCT_PACKAGES += audioeq" || say "УВАГА: не вдалось додати audioeq"
-    else
-        say "device.mk: audioeq вже є"
-    fi
 fi
 
 echo
