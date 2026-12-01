@@ -20,9 +20,34 @@
 #include <unistd.h>
 
 #include <log/log.h>
+
+// Заголовки legacy-API ефектів переїхали: у старих деревах це
+// <system/audio_effects/{audio_effect_library,effect,effect_uuid}.h>, у нових (Android 17,
+// Baklava) — <hardware/audio_effect.h> + <system/audio_effect.h>. Обидва варіанти лишаємо,
+// щоб і локальна збірка (stub-и), і AOSP-дерево збирались з одного джерела.
+#if defined(__has_include)
+#  if __has_include(<hardware/audio_effect.h>)
+#    include <hardware/audio_effect.h>
+#    include <system/audio_effect.h>
+#    define TRANSAUR_NEW_EFFECT_HEADERS 1
+#  endif
+#endif
+#ifndef TRANSAUR_NEW_EFFECT_HEADERS
 #include <system/audio_effects/audio_effect_library.h>
 #include <system/audio_effects/effect.h>
 #include <system/audio_effects/effect_uuid.h>
+#endif
+
+// У нових заголовках цих макросів немає — значення з AOSP (не змінювались з Android 4).
+#ifndef EFFECT_FLAG_TYPE_INSERT
+#define EFFECT_FLAG_TYPE_INSERT   0x00000000
+#endif
+#ifndef EFFECT_FLAG_INSERT_LAST
+#define EFFECT_FLAG_INSERT_LAST   0x00100000
+#endif
+#ifndef EFFECT_API_VERSION
+#define EFFECT_API_VERSION        0x0200
+#endif
 
 #include "transaur.h"
 #include "transaur_conf.h"
