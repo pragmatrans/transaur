@@ -9,6 +9,11 @@ cc_library_shared {
         "effect/transaur_effect.c",
         "effect/transaur_conf.c",
     ],
+    // локальна збірка додає -Isrc; у Soong цього немає — тому явно
+    local_include_dirs: [
+        "src",
+        "effect",
+    ],
     cflags: [
         "-O2",
         "-fvisibility=hidden",
