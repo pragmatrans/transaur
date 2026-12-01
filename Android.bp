@@ -18,7 +18,9 @@ cc_library_shared {
     // system/audio_effects/audio_effect_library.h дає саме цей header_lib
     // (без нього збірка падає «file not found» — перевірено 01.12 на білд-хості)
     header_libs: [
-        "libaudioeffects",
+        "libaudioeffects",          // старі дерева: system/audio_effects/*.h
+        "libhardware_headers",      // нові: hardware/audio_effect.h
+        "libaudio_system_headers",  // нові: system/audio_effect.h
     ],
     shared_libs: [
         "liblog",
