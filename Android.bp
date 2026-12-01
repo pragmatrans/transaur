@@ -6,6 +6,7 @@ cc_library_shared {
     relative_install_path: "soundfx",
     srcs: [
         "src/transaur.c",
+        "src/hrir_table.c",
         "effect/transaur_effect.c",
         "effect/transaur_conf.c",
     ],
