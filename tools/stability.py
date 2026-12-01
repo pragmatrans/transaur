@@ -65,10 +65,11 @@ def main():
 
     fails = []
 
-    # 1) g == 0 мусить бути тотожним
+    # 1) g == 0 мусить бути тотожним (hrir=off явно: дефолт тепер ms:spreadr,
+    #    а тотожність перевіряємо для самого ядра мережі)
     x = [0.5, -0.5, 0.25, -0.25] * 500
     write("build/_id_in.f32", x)
-    y = run("build/_id_in.f32", "build/_id_out.f32", 0.0, 12, 1200.0)
+    y = run("build/_id_in.f32", "build/_id_out.f32", 0.0, 12, 1200.0, "off")
     if y != x:
         fails.append("g=0 не є тотожним перетворенням")
 
@@ -77,7 +78,7 @@ def main():
     for name, sig in signals():
         write("build/_st_in.f32", sig)
         for g, d, fc in itertools.product(G_VALUES, DELAYS, FCS):
-            out = run("build/_st_in.f32", "build/_st_out.f32", g, d, fc)
+            out = run("build/_st_in.f32", "build/_st_out.f32", g, d, fc, "off")
             if any(v != v or v in (float("inf"), float("-inf")) for v in out):
                 fails.append("NaN/Inf: %s g=%.1f d=%d fc=%.0f" % (name, g, d, fc))
                 continue
