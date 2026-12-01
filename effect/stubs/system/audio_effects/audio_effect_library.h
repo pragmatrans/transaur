@@ -23,8 +23,9 @@ typedef struct audio_effect_library_s {
     uint32_t version;
     const char *name;
     const char *implementor;
+    /* Платформа (Android 17): без deviceId. */
     int32_t (*create_effect)(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId,
-                             int32_t deviceId, effect_handle_t *pHandle);
+                             effect_handle_t *pHandle);
     int32_t (*release_effect)(effect_handle_t handle);
     int32_t (*get_descriptor)(const effect_uuid_t *uuid, effect_descriptor_t *pDescriptor);
 } audio_effect_library_t;

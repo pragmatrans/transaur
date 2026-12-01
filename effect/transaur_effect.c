@@ -74,7 +74,10 @@ enum {
 };
 
 typedef struct {
-    effect_handle_t itf; /* має бути першим полем */
+    /* Перше поле — і має бути першим: framework віддає нам назад адресу саме цього
+       покажчика, тому (transaur_effect_t *)self працює без зсувів.
+       Тип — не effect_handle_t: у платформі це вказівник-на-вказівник. */
+    const struct effect_interface_s *itfe;
     transaur_t st;
     int enabled;
     uint32_t rate;
@@ -266,15 +269,14 @@ static int32_t impl_get_descriptor(effect_handle_t self, effect_descriptor_t *pD
 /* ---------- бібліотечний ABI ---------- */
 
 static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId,
-                          int32_t deviceId, effect_handle_t *pHandle) {
+                          effect_handle_t *pHandle) {
     (void)sessionId;
     (void)ioId;
-    (void)deviceId;
     if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) return -EINVAL;
 
     transaur_effect_t *e = (transaur_effect_t *)calloc(1, sizeof(*e));
     if (!e) return -ENOMEM;
-    e->itf = &kInterface;
+    e->itfe = &kInterface;
     e->rate = 48000;
     e->channels = 2;
     e->g = 0.6f;
@@ -289,7 +291,7 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
         strcpy(e->hrir, "off");
         transaur_set_hrir(&e->st, "off");
     }
-    *pHandle = (effect_handle_t)e;
+    *pHandle = (effect_handle_t)(void *)&e->itfe;
     return 0;
 }
 

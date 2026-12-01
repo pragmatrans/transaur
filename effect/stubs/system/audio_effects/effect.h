@@ -20,7 +20,8 @@ typedef struct effect_uuid_s {
     uint8_t node[6];
 } effect_uuid_t;
 
-typedef const struct effect_interface_s *effect_handle_t;
+/* Платформа: вказівник-на-вказівник (framework віддає адресу поля itfe нашого контексту). */
+typedef struct effect_interface_s **effect_handle_t;
 
 typedef struct audio_buffer_s {
     size_t frameCount;
