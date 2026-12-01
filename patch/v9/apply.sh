@@ -150,11 +150,26 @@ fi
 mkdir -p "$AOSP/$DEVICE/sepolicy/vendor"
 cp "$HERE/../../rom/sepolicy/transaur_app.te" "$AOSP/$DEVICE/sepolicy/vendor/transaur_app.te"
 SEAPP="$AOSP/$DEVICE/sepolicy/vendor/seapp_contexts"
-if ! grep -q "ua.pp.audioeq" "$SEAPP" 2>/dev/null; then
-    cat "$HERE/../../rom/sepolicy/seapp_contexts.fragment" >> "$SEAPP"
-    say "seapp_contexts: додано домен transaur_app"
+# Ідемпотентно І оновлювано: якщо рядок для нашого пакета вже є, але відрізняється
+# від фрагмента (напр. seinfo=untrusted_app замість isPrivApp=true) — переписуємо його.
+# Інакше стара версія тихо лишалась у дереві, і політика не застосовувалась.
+FRAG="$HERE/../../rom/sepolicy/seapp_contexts.fragment"
+if grep -q "ua.pp.audioeq" "$SEAPP" 2>/dev/null; then
+    if diff -q <(grep "ua.pp.audioeq" "$SEAPP") "$FRAG" >/dev/null 2>&1; then
+        say "seapp_contexts: вже є (збігається)"
+    else
+        python3 - "$SEAPP" "$FRAG" <<'PYX'
+import sys
+dst, frag = sys.argv[1], sys.argv[2]
+lines = [l for l in open(dst, encoding="utf-8").read().splitlines() if "ua.pp.audioeq" not in l]
+lines += [l for l in open(frag, encoding="utf-8").read().splitlines() if l.strip()]
+open(dst, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PYX
+        say "seapp_contexts: оновлено (було застаріле)"
+    fi
 else
-    say "seapp_contexts: вже є"
+    cat "$FRAG" >> "$SEAPP"
+    say "seapp_contexts: додано домен transaur_app"
 fi
 
 # конфіг + init + політика для конфігу

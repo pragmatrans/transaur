@@ -1,9 +1,13 @@
 # Тип для конфігу transaur: /data/vendor/transaur.conf
 # Читає audioserver (наш ефект), пише наш застосунок у власному домені.
-type transaur_conf_file, file_type, vendor_data_file_type;
+#
+# Увага: у цьому дереві (Android 17) `vendor_data_file` — це ТИП, а не атрибут.
+# Атрибут називається `data_file_type`; саме він дає файлу поведінку даних застосунків.
+type transaur_conf_file, file_type, data_file_type;
 
-# init створює файл із /vendor/etc/transaur.conf
+# init/vendor_init створює файл із /vendor/etc/transaur.conf (команда copy в transaur.rc)
 allow init transaur_conf_file:file { create write open getattr setattr };
+allow vendor_init transaur_conf_file:file { create write open getattr setattr };
 
 # наш застосунок пише конфіг
 allow transaur_app transaur_conf_file:file { create open write getattr read };
