@@ -15,6 +15,11 @@ cc_library_shared {
         "-Wall",
         "-Werror",
     ],
+    // system/audio_effects/audio_effect_library.h дає саме цей header_lib
+    // (без нього збірка падає «file not found» — перевірено 01.12 на білд-хості)
+    header_libs: [
+        "libaudioeffects",
+    ],
     shared_libs: [
         "liblog",
         "libcutils",
