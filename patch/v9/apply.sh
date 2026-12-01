@@ -90,25 +90,36 @@ echo "== патч device.mk"
 # Раніше чіплялись за рядок "    LunarisDolby", і якби в дереві він стояв не останнім,
 # патч падав би на assert — або, гірше, тихо не додавав пакет. Тепер — один блок у кінець.
 MK="$AOSP/$DEVICE/device.mk"
-if grep -q "transaur: packages" "$MK"; then
-    say "device.mk: блок transaur вже є"
-else
-    python3 - "$MK" "${EQU_APK:-}" <<'PYX'
+# Блок delimit-нутий маркерами, щоб повторний прогін його ПЕРЕПИСУВАВ, а не лишав стару версію
+# (перший варіант містив init.rc — і після переїзду конфігу в /data/misc він валив init-верифікатор).
+python3 - "$MK" "${EQU_APK:-}" <<'PYX'
 import sys
-p, apk = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
+mk, apk = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
+lines = open(mk, encoding="utf-8").read().splitlines()
+out, skip = [], False
+for l in lines:
+    if l.strip() == "# >>> transaur":
+        skip = True
+        continue
+    if l.strip() == "# <<< transaur":
+        skip = False
+        continue
+    if not skip:
+        out.append(l)
 pkgs = ["libtransaur"] + (["audioeq"] if apk else [])
-block = ("\n# transaur: packages — власний системний ефект просторовості"
-         + (" + застосунок керування" if apk else "") + "\n"
-         + "PRODUCT_PACKAGES += \\\n" + " \\\n".join("    " + x for x in pkgs) + "\n\n"
-         + "# transaur: конфіг ефекту (init створює /data/vendor/transaur.conf) + init-скрипт\n"
-         + "PRODUCT_COPY_FILES += \\\n"
-         + "    $(LOCAL_PATH)/transaur/conf/transaur.conf:$(TARGET_COPY_OUT_VENDOR)/etc/transaur.conf \\\n"
-         + "    $(LOCAL_PATH)/transaur/init/transaur.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/transaur.rc\n")
-open(p, "a", encoding="utf-8").write(block)
+block = ["", "# >>> transaur", "# (керується apply.sh з репо transaur — не редагувати вручну)",
+         "PRODUCT_PACKAGES += \\"] + ["    %s%s" % (x, " \\" if i < len(pkgs) - 1 else "")
+                                        for i, x in enumerate(pkgs)] + [
+         "",
+         "PRODUCT_COPY_FILES += \\",
+         "    $(LOCAL_PATH)/transaur/conf/transaur.conf:$(TARGET_COPY_OUT_VENDOR)/etc/transaur.conf",
+         "# <<< transaur"]
+while out and not out[-1].strip():
+    out.pop()
+open(mk, "w", encoding="utf-8").write("\n".join(out + block) + "\n")
 PYX
-    grep -q "libtransaur" "$MK" || die "не вдалось оновити device.mk"
-    say "PRODUCT_PACKAGES: libtransaur${EQU_APK:+ + audioeq}; COPY_FILES: конфіг + init"
-fi
+grep -q "libtransaur" "$MK" || die "не вдалось оновити device.mk"
+say "device.mk: блок transaur переписано"
 
 echo "== LunarisDolby"
 # За замовчуванням НЕ чіпаємо: це лише UI-обгортка Dolby, вона нічого не ламає, а будь-яка
