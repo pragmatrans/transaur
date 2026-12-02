@@ -58,9 +58,25 @@
    (Treble: core ↔ vendor спілкуються лише через відкриті fd/hwbinder). Перевірено збіркою 01.12. */
 #define TRANSAUR_CONF      "/data/misc/audio/transaur.conf"
 #define TRANSAUR_CONF_ETC  "/vendor/etc/transaur.conf"   /* дефолти, якщо користувач ще не писав */
+/* Kill-switch для діагностики незавантажуваної збірки (lapis-ota/docs/BLACKBOX.md):
+   "off"    — ефект відмовляється створюватись, HAL тихо його пропускає (перевірка «а чи не він?»);
+   "nohrir" — працює без HRIR (перевірка «а чи не таблиця?»).
+   Файла немає -> повний режим. Читається один раз на create, без property-залежностей. */
+#define TRANSAUR_MODE      "/data/misc/audio/transaur.mode"
 
 /* id параметра лежить на початку p->data. Раніше це був хелпер зі стабів — і його
    не було в реальних заголовках, тому збірка на білд-хості падала. Тепер — тут. */
+/* Чи містить файл режиму саме цей рядок. Помилки читання = 0 (тобто «ні», працюємо як звично). */
+static int mode_is(const char *want) {
+    FILE *f = fopen(TRANSAUR_MODE, "re");
+    if (!f) return 0;
+    char buf[32] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    for (size_t i = 0; i < n; i++) if (buf[i] == '\n' || buf[i] == '\r') { buf[i] = 0; break; }
+    return strncmp(buf, want, strlen(want)) == 0;
+}
+
 static uint32_t param_id(const char *data) {
     uint32_t id = 0;
     memcpy(&id, data, sizeof(id));
@@ -163,7 +179,8 @@ static void refresh_conf(transaur_effect_t *e) {
             e->hrir[sizeof(e->hrir) - 1] = '\0';
         }
         transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
-        if (transaur_set_hrir(&e->st, e->hrir) != 0) {
+        if (mode_is("nohrir")) strcpy(e->hrir, "off");
+    if (transaur_set_hrir(&e->st, e->hrir) != 0) {
             /* невідомий напрямок — лишаємось без HRIR, але не ламаємось */
             strcpy(e->hrir, "off");
             transaur_set_hrir(&e->st, "off");
@@ -279,6 +296,7 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
     (void)sessionId;
     (void)ioId;
     if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) return -EINVAL;
+    if (mode_is("off")) return -ENODEV;   /* діагностичний режим: HAL пропускає ефект */
 
     transaur_effect_t *e = (transaur_effect_t *)calloc(1, sizeof(*e));
     if (!e) return -ENOMEM;
@@ -293,6 +311,7 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
         free(e);
         return -ENOMEM;
     }
+    if (mode_is("nohrir")) strcpy(e->hrir, "off");
     if (transaur_set_hrir(&e->st, e->hrir) != 0) {
         strcpy(e->hrir, "off");
         transaur_set_hrir(&e->st, "off");
