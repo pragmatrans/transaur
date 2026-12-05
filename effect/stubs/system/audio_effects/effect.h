@@ -9,7 +9,12 @@
 #include <string.h>
 #include <sys/types.h>
 
-#define EFFECT_MAKE_API_VERSION(maj, min) ((((maj) & 0xFF) << 8) | ((min) & 0xFF))
+/* Кодування як у платформі: major — у старших 16 бітах (2.0 -> 0x00020000).
+ * 05.12.2026: зі старим maj<<8 (0x0200) .so відкидається завантажувачем:
+ * "Bad API version 0x000200 ... expected major 0x000002" -> ефект не реєструється. */
+#define EFFECT_API_VERSION_MAJOR(v) (((v) >> 16) & 0xFFFF)
+#define EFFECT_API_VERSION_MINOR(v) ((v) & 0xFFFF)
+#define EFFECT_MAKE_API_VERSION(maj, min) ((((maj) & 0xFFFF) << 16) | ((min) & 0xFFFF))
 #define EFFECT_API_VERSION EFFECT_MAKE_API_VERSION(2, 0)
 
 typedef struct effect_uuid_s {

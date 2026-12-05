@@ -45,9 +45,14 @@
 #ifndef EFFECT_FLAG_INSERT_LAST
 #define EFFECT_FLAG_INSERT_LAST   0x00100000
 #endif
-#ifndef EFFECT_API_VERSION
-#define EFFECT_API_VERSION        0x0200
-#endif
+/* apiVersion ДЕСКРИПТОРА — своя константа, не з заголовків: у A17-дереві
+   EFFECT_CONTROL_API_VERSION = 0x0200 (control-протокол, maj<<8), а дескриптор
+   очікує major у старших 16 бітах. З 0x0200 EffectsFactory каже "Bad API version
+   0x000200 ... expected major 0x000002" і НЕ реєструє ефект — перевірено на
+   планшеті 05.12.2026 (libtransaur.so: apiVersion=0x00000200, flags=0x00100040). */
+#define TRANSAUR_EFFECT_API_VERSION 0x00020000u
+_Static_assert((TRANSAUR_EFFECT_API_VERSION >> 16) == 2,
+               "major версії API мусить бути 2");
 
 #include "transaur.h"
 #include "transaur_conf.h"
@@ -130,7 +135,7 @@ static const struct effect_interface_s kInterface = {
 static const effect_descriptor_t kDescriptor = {
         .type = kType,
         .uuid = kImpl,
-        .apiVersion = EFFECT_API_VERSION,
+        .apiVersion = TRANSAUR_EFFECT_API_VERSION,
         .flags = EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_LAST | EFFECT_FLAG_VOLUME_CTRL,
         .cpuLoad = 1,
         .memoryUsage = 64,
