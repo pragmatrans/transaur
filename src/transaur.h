@@ -39,6 +39,10 @@ typedef struct {
     float *ms_dl;     /* лінія затримки S (моно) */
     int ms_dlpos;
     float ms_lp;      /* ФНЧ для відбиттів */
+    int xtc_on;       /* 1 = крос-канальна компенсація (віртуалайзер для колонок) */
+    float *xtc_dl;    /* стерео лінія затримки XTC (2*XTC_DL) */
+    int xtc_pos;
+    float xtc_lp[2];  /* ФНЧ тіньової складової протилежного каналу */
     int ms_hf;        /* 1 = вирівнювання провалу ВЧ на виході */
     float eq_b0, eq_b1, eq_b2, eq_a1, eq_a2;  /* peak-EQ (норм. на a0) */
     float eq_x1[2], eq_x2[2], eq_y1[2], eq_y2[2];

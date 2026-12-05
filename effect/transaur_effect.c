@@ -84,7 +84,11 @@ static uint32_t param_id(const char *data) {
 }
 
 /* Наші uuid. type — власний (не AOSP), щоб не конфліктувати зі стандартними. */
-static const effect_uuid_t kType = {0x7a1f0c2e, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
+/* type == uuid: HAL-и цього дерева звіряють запитуваний UUID саме з полем type,
+   тому окремий «тип» лише плутає пошук. */
+/* type = стандартний SL_IID_VIRTUALIZER: вендорський HAL створює лише відомі йому
+   типи ефектів; довільний тип він реєструє при старті, але відмовляється створювати. */
+static const effect_uuid_t kType = {0xd3467faa, 0xacc7, 0x4d34, 0xacaf, {0x00, 0x02, 0xa5, 0xd5, 0xc5, 0x1b}};
 static const effect_uuid_t kImpl = {0x7a1f0c2f, 0x9b21, 0x4c33, 0x9a55, {0x1e, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f}};
 
 /* Ідентифікатори параметрів (f x p: status + id + дані) */
@@ -92,6 +96,7 @@ enum {
     PARAM_STRENGTH = 0, /* int16 0..1000 -> g = v/1000 */
     PARAM_DELAY = 1,    /* int16, семпли 4..32 */
     PARAM_FC = 2,       /* int16, Гц 200..3000 */
+    PARAM_MODE = 3,     /* int16: 0=off, 1=ms:spreadr, 2=xtc, 3=ms:max */
 };
 
 typedef struct {
@@ -247,6 +252,14 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
                 case PARAM_STRENGTH: e->g = (float)val[0] / 1000.0f; break;
                 case PARAM_DELAY: e->delay = val[0] < 4 ? 4 : (val[0] > 32 ? 32 : val[0]); break;
                 case PARAM_FC: e->fc = (float)val[0]; break;
+                case PARAM_MODE: {
+                    static const char *modes[] = {"off", "ms:spreadr", "xtc", "ms:max"};
+                    int m = val[0];
+                    if (m < 0 || m > 3) return -EINVAL;
+                    snprintf(e->hrir, sizeof(e->hrir), "%s", modes[m]);
+                    transaur_set_hrir(&e->st, e->hrir);
+                    return 0;
+                }
                 default: return -EINVAL;
             }
             transaur_free(&e->st);
@@ -263,6 +276,7 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
                 case PARAM_STRENGTH: value = (int16_t)(e->g * 1000.0f); break;
                 case PARAM_DELAY: value = (int16_t)e->delay; break;
                 case PARAM_FC: value = (int16_t)e->fc; break;
+                case PARAM_MODE: value = 0; break;
                 default: return -EINVAL;
             }
             /* Відповідь: status|psize|vsize|param|value — так, як читає AudioFlinger. */
@@ -290,12 +304,20 @@ static int32_t impl_get_descriptor(effect_handle_t self, effect_descriptor_t *pD
 }
 
 /* ---------- бібліотечний ABI ---------- */
+/* Діагностика: HAL кличе ці функції — друкуємо, з яким UUID і що відповідаємо. */
+#define TRANSAUR_TRACE(fmt, ...) ALOGI("[trace] " fmt, ##__VA_ARGS__)
 
 static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId,
                           effect_handle_t *pHandle) {
     (void)sessionId;
     (void)ioId;
-    if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) return -EINVAL;
+    const uint32_t _tl = uuid ? *(const uint32_t *)uuid : 0u;
+    TRANSAUR_TRACE("create_effect uuid=%08x impl=%d", _tl,
+                   uuid && memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) == 0);
+    if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) {
+        TRANSAUR_TRACE("create_effect -> EINVAL");
+        return -EINVAL;
+    }
     if (mode_is("off")) return -ENODEV;   /* діагностичний режим: HAL пропускає ефект */
 
     transaur_effect_t *e = (transaur_effect_t *)calloc(1, sizeof(*e));
@@ -330,11 +352,16 @@ static int32_t lib_release(effect_handle_t handle) {
 
 static int32_t lib_get_descriptor(const effect_uuid_t *uuid, effect_descriptor_t *pDescriptor) {
     if (!uuid || !pDescriptor) return -EINVAL;
-    if (memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0 &&
-        memcmp(uuid, &kType, sizeof(effect_uuid_t)) != 0) {
+    const uint32_t _tl = *(const uint32_t *)uuid;
+    const int _impl = memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) == 0;
+    const int _type = memcmp(uuid, &kType, sizeof(effect_uuid_t)) == 0;
+    TRANSAUR_TRACE("get_descriptor uuid=%08x impl=%d type=%d", _tl, _impl, _type);
+    if (!_impl && !_type) {
+        TRANSAUR_TRACE("get_descriptor -> EINVAL");
         return -EINVAL;
     }
     *pDescriptor = kDescriptor;
+    TRANSAUR_TRACE("get_descriptor -> OK");
     return 0;
 }
 

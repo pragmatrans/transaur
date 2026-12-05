@@ -24,10 +24,15 @@
  * тож режим вимикається.
  */
 #define MS_DL 1536  /* 32 мс при 48 кГц — лінія затримки для ранніх відбиттів */
+#define XTC_DL 128     /* лінія затримки XTC, семплів */
+#define XTC_DELAY 29   /* міжвущна затримка ≈0.6 мс при 48 кГц */
+#define XTC_LP_A 0.30f /* ФНЧ тіні голови на крос-шляху */
+#define XTC_MAX_K 0.70f/* максимальний коефіцієнт компенсації (масштабується g) */
 
 #include "transaur.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -145,11 +150,13 @@ int transaur_init(transaur_t *st, int sample_rate, int delay, float g, float fc)
     st->buf_r = (float *)calloc((size_t)delay, sizeof(float));
     st->hbuf = (float *)calloc(2 * (size_t)HRIR_TAPS, sizeof(float));
     st->ms_dl = (float *)calloc((size_t)MS_DL, sizeof(float));
+    st->xtc_dl = (float *)calloc(2 * (size_t)XTC_DL, sizeof(float));
     if (!st->buf_l || !st->buf_r || !st->hbuf || !st->ms_dl) {
         free(st->buf_l);
         free(st->buf_r);
         free(st->hbuf);
         free(st->ms_dl);
+        free(st->xtc_dl);
         st->buf_l = st->buf_r = st->hbuf = st->ms_dl = NULL;
         return -1;
     }
@@ -178,6 +185,26 @@ void transaur_free(transaur_t *st) {
 
 int transaur_set_hrir(transaur_t *st, const char *spec) {
     if (!st || !spec) return -1;
+    /* "xtc" або "<режим>:xtc" — після рендера додаємо крос-канальну компенсацію.
+       Голий "xtc" == ms:spreadr + XTC (віртуалайзер для колонок). */
+    int xtc = 0;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s", spec);
+    char *q = strstr(buf, "xtc");
+    if (q) {
+        xtc = 1;
+        if (q == buf) {
+            snprintf(buf, sizeof(buf), "ms:spreadr");
+        } else {
+            char *cut = (q > buf && q[-1] == ':') ? q - 1 : q;
+            *cut = 0;
+        }
+    }
+    spec = buf;
+    st->xtc_on = xtc;
+    st->xtc_pos = 0;
+    st->xtc_lp[0] = st->xtc_lp[1] = 0.0f;
+    if (xtc && st->xtc_dl) memset(st->xtc_dl, 0, 2 * (size_t)XTC_DL * sizeof(float));
     if (strcmp(spec, "off") == 0) {
         st->hrir_mode = TRANSAUR_HRIR_OFF;
         return 0;
@@ -479,6 +506,28 @@ void transaur_process(transaur_t *st, const float *in, float *out, int frames) {
                 if (ch == 0) { yl = z0; } else { yr = z0; }
             }
         }
+        /* XTC: крос-канальна компенсація. Протилежний канал приходить із
+           затримкою ITD (~0.6 мс) і з тінню голови (ФНЧ); віднімаємо його з
+           протилежним знаком. Саме це й дає «за спиною» на колонках —
+           без XTC будь-який HRIR/ширина лишається лише «ширше». */
+        if (st->xtc_on && st->xtc_dl) {
+            const int w = st->xtc_pos;
+            st->xtc_dl[2 * w] = yl;
+            st->xtc_dl[2 * w + 1] = yr;
+            int r = w - XTC_DELAY;
+            if (r < 0) r += XTC_DL;
+            const float cross_l = st->xtc_dl[2 * r + 1];  /* правий → ліве вухо */
+            const float cross_r = st->xtc_dl[2 * r];      /* лівий → праве вухо */
+            st->xtc_lp[0] += XTC_LP_A * (cross_l - st->xtc_lp[0]);
+            st->xtc_lp[1] += XTC_LP_A * (cross_r - st->xtc_lp[1]);
+            const float k = st->g * XTC_MAX_K;
+            const float comp = 1.0f / (1.0f - 0.25f * k);  /* м'якша компенсація: без кліпу */
+            /* headroom 0.9: XTC піднімає піки, без запасу ловимо кліп */
+            yl = limit(0.9f * (yl - k * st->xtc_lp[0]) * comp);
+            yr = limit(0.9f * (yr - k * st->xtc_lp[1]) * comp);
+            if (++st->xtc_pos == XTC_DL) st->xtc_pos = 0;
+        }
+
         out[2 * i] = yl;
         out[2 * i + 1] = yr;
     }
