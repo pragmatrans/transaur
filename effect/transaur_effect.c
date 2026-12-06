@@ -54,6 +54,48 @@
 _Static_assert((TRANSAUR_EFFECT_API_VERSION >> 16) == 2,
                "major версії API мусить бути 2");
 
+/* Властивості читаємо через bionic (__system_property_get), а не libcutils:
+   libtransaur.so лежить у /vendor/lib64/soundfx, і залежність від системної
+   libcutils не дає HAL-у її завантажити (dlopen -> "No such file or directory"). */
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+static inline int tprop_get(const char *k, char *v) { return __system_property_get(k, v); }
+#else
+#ifndef PROP_VALUE_MAX
+#define PROP_VALUE_MAX 92
+#endif
+static inline int tprop_get(const char *k, char *v) { (void)k; v[0] = '\0'; return 0; }
+#endif
+
+#ifndef AUDIO_FORMAT_PCM_16_BIT
+#define AUDIO_FORMAT_PCM_16_BIT 0x00000001u
+#endif
+#ifndef AUDIO_FORMAT_PCM_FLOAT
+#define AUDIO_FORMAT_PCM_FLOAT  0x00000005u
+#endif
+#define TRANSAUR_CHUNK 1024
+#ifndef AUDIO_CHANNEL_OUT_MONO
+#define AUDIO_CHANNEL_OUT_MONO   0x00000001u
+#endif
+#ifndef AUDIO_CHANNEL_OUT_STEREO
+#define AUDIO_CHANNEL_OUT_STEREO 0x00000003u
+#endif
+
+#ifndef __ANDROID__
+/* Хост-перевірка (make effect-check) використовує старі заголовки, де
+   effect_config_t немає. На пристрої тип є в system/audio_effect.h. */
+typedef struct {
+    uint32_t samplingRate;
+    uint32_t channels;
+    uint32_t format;
+} audio_config_t_local;
+typedef struct {
+    audio_config_t_local inputCfg;
+    audio_config_t_local outputCfg;
+    int32_t mode;
+} effect_config_t;
+#endif
+
 #include "transaur.h"
 #include "transaur_conf.h"
 
@@ -117,6 +159,9 @@ typedef struct {
     float fc;
     int delay;
     char hrir[16];   /* дефолт "ms:spreadr"; "off" | "auto" | "az:el" */
+    uint32_t fmt;    /* audio_format_t вхідного буфера (HAL часто дає PCM_16_BIT) */
+    float *tmp_in;   /* буфери для конверсії int16 <-> float, 2*CHUNK семплів */
+    float *tmp_out;
     time_t last_conf;
 } transaur_effect_t;
 
@@ -136,34 +181,75 @@ static const effect_descriptor_t kDescriptor = {
         .type = kType,
         .uuid = kImpl,
         .apiVersion = TRANSAUR_EFFECT_API_VERSION,
-        .flags = EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_LAST | EFFECT_FLAG_VOLUME_CTRL,
+        /* Без VOLUME_CTRL: ефект не керує гучністю, це робить AudioFlinger.
+           З цим прапорцем HAL делегував нам SET_VOLUME, а ми його ігнорували. */
+        .flags = EFFECT_FLAG_TYPE_INSERT | EFFECT_FLAG_INSERT_LAST,
         .cpuLoad = 1,
         .memoryUsage = 64,
         .implementor = "Hermes transaur",
         .name = "Transaural Crosstalk Canceller",
 };
 
+/* Траса вмикається властивістю: setprop persist.vendor.transaur.trace 1
+   (значення кешується на секунду, щоб не смикати property_get на кожен виклик). */
+static int trace_on(void) {
+    static int cached = 0;
+    static time_t at = 0;
+    time_t now = time(NULL);
+    if (now == at) return cached;
+    at = now;
+    char b[PROP_VALUE_MAX] = "0";
+    cached = tprop_get("persist.vendor.transaur.trace", b) > 0 && b[0] == '1';
+    return cached;
+}
+#define TRANSAUR_TRACE(fmt, ...) \
+    do { if (trace_on()) ALOGI("[trace] " fmt, ##__VA_ARGS__); } while (0)
+
 static int clampf(float v, float lo, float hi) {
     return (int)(v < lo ? lo : (v > hi ? hi : v));
 }
 
-/* Перечитує файл конфігурації не частіше ніж раз на секунду. Битий файл — ігноруємо. */
+/* Конфіг читається не частіше ніж раз на секунду.
+   Джерела, за пріоритетом:
+     1) властивість persist.vendor.transaur.conf — HAL читає її без SELinux-перешкод,
+        не зношує флеш, змінюється на льоту через setprop;
+     2) файл /data/misc/audio/transaur.conf і /vendor/etc/transaur.conf — лише ОДИН раз,
+        бо hal_audio_default не має search на audio_data_file: кожна спроба дає
+        avc denial у логи (раз на секунду — це і шум, і запис у флеш). */
 static void refresh_conf(transaur_effect_t *e) {
     time_t now = time(NULL);
     if (now == e->last_conf) return;
     e->last_conf = now;
 
-    FILE *f = fopen(TRANSAUR_CONF, "re");
-    if (!f) f = fopen(TRANSAUR_CONF_ETC, "re");   /* ще не перезаписували — беремо дефолт із ROM */
-    if (!f) return;
     transaur_conf_t c = {.g = e->g, .fc = e->fc, .delay = e->delay};
     strncpy(c.hrir, e->hrir, sizeof(c.hrir) - 1);
+
+    char prop[PROP_VALUE_MAX] = "";
+    if (tprop_get("persist.vendor.transaur.conf", prop) > 0) {
+        transaur_conf_parse(prop, &c);
+        goto apply;
+    }
+
+    static int file_tried = 0;
+    if (file_tried) return;
+    file_tried = 1;
+
+    /* /data/misc/audio пробувати НЕ варто: hal_audio_default не має search на
+       audio_data_file, і кожна спроба = avc denial у логи. Читаємо лише дефолт із ROM. */
+    FILE *f = fopen(TRANSAUR_CONF_ETC, "re");
+    if (!f) return;
     char line[128];
-    if (fgets(line, sizeof(line), f)) {
+    /* Читаємо всі рядки: коментарі (#) і порожні пропускаємо — інакше конфіг,
+       що починається з заголовка-коментаря, мовчки не застосовується. */
+    while (fgets(line, sizeof(line), f)) {
+        const char *q = line;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q == '#' || *q == '\n' || *q == '\0') continue;
         transaur_conf_parse(line, &c);
     }
     fclose(f);
 
+apply:
     float g = c.g, fc = c.fc;
     int delay = c.delay;
     char hrir[sizeof(c.hrir)];
@@ -180,6 +266,8 @@ static void refresh_conf(transaur_effect_t *e) {
 
     int hrir_changed = (strcmp(hrir, e->hrir) != 0);
     if (g != e->g || fc != e->fc || delay != e->delay || hrir_changed) {
+        TRANSAUR_TRACE("conf applied: g=%.3f delay=%d fc=%.0f hrir=%s src=%s", g, delay, fc, hrir,
+                       (prop[0] ? "prop" : "file/default"));
         transaur_free(&e->st);
         e->g = g;
         e->fc = fc;
@@ -205,7 +293,38 @@ static int32_t impl_process(effect_handle_t self, audio_buffer_t *in, audio_buff
 
     refresh_conf(e);
 
-    if (!e->enabled || e->g <= 0.001f) {
+    const int bypass = (!e->enabled || e->g <= 0.001f);
+
+    /* HAL майже завжди дає PCM_16_BIT, а не float. Раніше ми повертали -EINVAL,
+       і AudioFlinger глушив ланцюг — звук зникав за долі секунди. */
+    if (e->fmt == AUDIO_FORMAT_PCM_16_BIT) {
+        if (!in->s16 || !out->s16) return -EINVAL;
+        int left = (int)in->frameCount;
+        int off = 0;
+        while (left > 0) {
+            int n = left > TRANSAUR_CHUNK ? TRANSAUR_CHUNK : left;
+            if (bypass) {
+                memcpy(out->s16 + 2 * off, in->s16 + 2 * off, (size_t)n * 2 * sizeof(int16_t));
+            } else if (e->tmp_in && e->tmp_out) {
+                for (int i = 0; i < 2 * n; i++) e->tmp_in[i] = (float)in->s16[2 * off + i] / 32768.0f;
+                transaur_process(&e->st, e->tmp_in, e->tmp_out, n);
+                for (int i = 0; i < 2 * n; i++) {
+                    float v = e->tmp_out[i] * 32768.0f;
+                    if (v > 32767.0f) v = 32767.0f;
+                    if (v < -32768.0f) v = -32768.0f;
+                    out->s16[2 * off + i] = (int16_t)v;
+                }
+            } else {
+                return -ENOMEM;
+            }
+            off += n;
+            left -= n;
+        }
+        return 0;
+    }
+
+    if (!in->f32 || !out->f32) return -EINVAL;
+    if (bypass) {
         if (in->f32 != out->f32) memcpy(out->f32, in->f32, in->frameCount * 2 * sizeof(float));
         return 0;
     }
@@ -223,13 +342,25 @@ static int32_t impl_command(effect_handle_t self, uint32_t cmdCode, uint32_t cmd
             return 0;
 
         case EFFECT_CMD_SET_CONFIG: {
-            if (!pCmdData || cmdSize < sizeof(effect_param_t) + sizeof(audio_config_t)) return -EINVAL;
-            const audio_config_t *cfg = (const audio_config_t *)((const effect_param_t *)pCmdData)->data;
-            uint32_t rate = cfg->sample_rate ? cfg->sample_rate : 48000;
-            if (rate != e->rate) {
+            /* HAL передає effect_config_t, а НЕ effect_param_t: раніше читали
+               неправильну структуру, і samplingRate брався зі сміття (працювало
+               лише випадково на 48 кГц). */
+            if (!pCmdData || cmdSize < sizeof(effect_config_t)) return -EINVAL;
+            const effect_config_t *cfg = (const effect_config_t *)pCmdData;
+            e->fmt = cfg->inputCfg.format;
+            uint32_t rate = cfg->inputCfg.samplingRate ? cfg->inputCfg.samplingRate : 48000;
+            uint32_t ch = cfg->inputCfg.channels ? cfg->inputCfg.channels : 3;  /* AUDIO_CHANNEL_OUT_STEREO */
+            int channels = (ch & AUDIO_CHANNEL_OUT_MONO) == AUDIO_CHANNEL_OUT_MONO &&
+                           (ch & AUDIO_CHANNEL_OUT_STEREO) != AUDIO_CHANNEL_OUT_STEREO ? 1 : 2;
+            if (rate != e->rate || (uint32_t)channels != e->channels) {
                 transaur_free(&e->st);
                 e->rate = rate;
+                e->channels = (uint32_t)channels;
                 transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc);
+            }
+            if (pReplyData && replySize && *replySize >= sizeof(int32_t)) {
+                *(int32_t *)pReplyData = 0;
+                *replySize = sizeof(int32_t);
             }
             return 0;
         }
@@ -310,17 +441,22 @@ static int32_t impl_get_descriptor(effect_handle_t self, effect_descriptor_t *pD
 
 /* ---------- бібліотечний ABI ---------- */
 /* Діагностика: HAL кличе ці функції — друкуємо, з яким UUID і що відповідаємо. */
-#define TRANSAUR_TRACE(fmt, ...) ALOGI("[trace] " fmt, ##__VA_ARGS__)
 
 static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId,
                           effect_handle_t *pHandle) {
     (void)sessionId;
     (void)ioId;
     const uint32_t _tl = uuid ? *(const uint32_t *)uuid : 0u;
+    (void)_tl;
     TRANSAUR_TRACE("create_effect uuid=%08x impl=%d", _tl,
                    uuid && memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) == 0);
-    if (!uuid || !pHandle || memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) != 0) {
-        TRANSAUR_TRACE("create_effect -> EINVAL");
+    /* Приймаємо ОБИДВА uuid: framework створює ефект за тим, що оголошений у
+       audio_effects.xml (kType), а застосунок може створювати за kImpl —
+       раніше EINVAL на kType і був причиною "failed to create Fx transaur". */
+    const int is_impl = uuid && memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) == 0;
+    const int is_type = uuid && memcmp(uuid, &kType, sizeof(effect_uuid_t)) == 0;
+    if (!uuid || !pHandle || (!is_impl && !is_type)) {
+        TRANSAUR_TRACE("create_effect -> EINVAL (не наш uuid)");
         return -EINVAL;
     }
     if (mode_is("off")) return -ENODEV;   /* діагностичний режим: HAL пропускає ефект */
@@ -328,12 +464,21 @@ static int32_t lib_create(const effect_uuid_t *uuid, int32_t sessionId, int32_t 
     transaur_effect_t *e = (transaur_effect_t *)calloc(1, sizeof(*e));
     if (!e) return -ENOMEM;
     e->itfe = &kInterface;
+    e->fmt = AUDIO_FORMAT_PCM_FLOAT;
+    e->tmp_in = (float *)calloc(2 * TRANSAUR_CHUNK, sizeof(float));
+    e->tmp_out = (float *)calloc(2 * TRANSAUR_CHUNK, sizeof(float));
+    if (!e->tmp_in || !e->tmp_out) {
+        free(e->tmp_in);
+        free(e->tmp_out);
+        free(e);
+        return -ENOMEM;
+    }
     e->rate = 48000;
     e->channels = 2;
-    e->g = 0.6f;
+    e->g = 0.0f;      /* дефолт OFF: чисте стерео, ефект прозорий */
     e->fc = 1200.0f;
     e->delay = 12;
-    strcpy(e->hrir, "ms:spreadr");  /* рішення власника 30.11.2026; конфіг може перекрити */
+    strcpy(e->hrir, "off");  /* рішення власника 06.12.2026: типово вимкнено */
     if (transaur_init(&e->st, (int)e->rate, e->delay, e->g, e->fc) != 0) {
         free(e);
         return -ENOMEM;
@@ -358,6 +503,7 @@ static int32_t lib_release(effect_handle_t handle) {
 static int32_t lib_get_descriptor(const effect_uuid_t *uuid, effect_descriptor_t *pDescriptor) {
     if (!uuid || !pDescriptor) return -EINVAL;
     const uint32_t _tl = *(const uint32_t *)uuid;
+    (void)_tl;
     const int _impl = memcmp(uuid, &kImpl, sizeof(effect_uuid_t)) == 0;
     const int _type = memcmp(uuid, &kType, sizeof(effect_uuid_t)) == 0;
     TRANSAUR_TRACE("get_descriptor uuid=%08x impl=%d type=%d", _tl, _impl, _type);
